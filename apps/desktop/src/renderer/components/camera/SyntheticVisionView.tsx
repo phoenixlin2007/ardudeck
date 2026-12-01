@@ -235,6 +235,7 @@ export function SyntheticVisionView({ vehicle, isPrimary, osd, onActivate, strea
   const [g3dErrorMsg, setG3dErrorMsg] = useState<string | undefined>(undefined);
   const [g3dAttribution, setG3dAttribution] = useState<string>('Google Photorealistic 3D Tiles');
   const [draftApiKey, setDraftApiKey] = useState('');
+  const [renderFps, setRenderFps] = useState<number>(0);
   useEffect(() => {
     sceneRef.current?.setBuildingStyle({ roofImagery, facades });
     dirtyRef.current = true;
@@ -547,6 +548,8 @@ export function SyntheticVisionView({ vehicle, isPrimary, osd, onActivate, strea
     const stopObservingSize = observeSettledResize(container, sizeToContainer);
 
     let raf = 0;
+    let fpsFrames = 0;
+    let fpsLastAt = performance.now();
     const loop = () => {
       const now = performance.now();
       const posBuf = posBufRef.current;
@@ -726,11 +729,18 @@ export function SyntheticVisionView({ vehicle, isPrimary, osd, onActivate, strea
         dirtyRef.current = false;
         if (shown) scene.setPose(shown);
         scene.render();
+        fpsFrames++;
         if (isPrimaryRef.current && now - publishAtRef.current > 33) {
           publishAtRef.current = now;
           setShownPose(shown);
           setClearanceM(scene.getClearanceM());
         }
+      }
+      const fpsElapsed = now - fpsLastAt;
+      if (fpsElapsed >= 500) {
+        setRenderFps(Math.round((fpsFrames * 1000) / fpsElapsed));
+        fpsFrames = 0;
+        fpsLastAt = now;
       }
       raf = requestAnimationFrame(loop);
     };
@@ -930,6 +940,16 @@ export function SyntheticVisionView({ vehicle, isPrimary, osd, onActivate, strea
     >
       <canvas ref={canvasRef} className="block h-full w-full" />
       {streamSlot?.({ canvasRef, containerRef })}
+
+      {/* 3D scenery FPS counter in uncluttered top-right corner */}
+      <div
+        className={`pointer-events-none absolute right-2 top-2 z-20 select-none rounded bg-black/60 px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums backdrop-blur-sm ${
+          renderFps >= 45 ? 'text-emerald-300' : renderFps >= 25 ? 'text-amber-300' : 'text-rose-400'
+        }`}
+      >
+        {/* i18n-exempt: FPS diagnostic counter */}
+        3D {renderFps} FPS
+      </div>
 
       {position && <CameraOverlays vehicle={vehicle} isPrimary={isPrimary} osd={svtOsd} attitude={overlayAttitude} worldOverlay={worldOverlay} />}
 

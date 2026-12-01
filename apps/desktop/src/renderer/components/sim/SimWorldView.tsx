@@ -385,6 +385,8 @@ export default function SimWorldView() {
 
     let lastHud = 0;
     let lastLoopNow = 0;
+    let fpsFrames = 0;
+    let fpsLastAt = performance.now();
     const simSmooth = new Map<
       string,
       {
@@ -726,6 +728,13 @@ export default function SimWorldView() {
 
       scene.update({ vehicles: frames, obstacles, waypoints, fences, showDiagnostics: showXrayRef.current });
       scene.render();
+      fpsFrames++;
+      const fpsElapsed = now - fpsLastAt;
+      if (fpsElapsed >= 500) {
+        setRenderFps(Math.round((fpsFrames * 1000) / fpsElapsed));
+        fpsFrames = 0;
+        fpsLastAt = now;
+      }
 
       // Imagery follows the vehicle, not the launch point: the sharp inner ring
       // is 1.5 km across, so anchoring it at home leaves everything around a
@@ -883,6 +892,7 @@ export default function SimWorldView() {
   const [g3dStatus, setG3dStatus] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle');
   const [g3dErrorMsg, setG3dErrorMsg] = useState<string | undefined>(undefined);
   const [draftApiKey, setDraftApiKey] = useState('');
+  const [renderFps, setRenderFps] = useState<number>(0);
   useEffect(() => {
     sceneRef.current?.setMeshes(meshesFor('svt'), geoOriginRef.current ?? flatLatLon(), simGrid);
   }, [meshVersion, hasGeoOrigin, originRev, simGrid]);
@@ -1281,6 +1291,18 @@ export default function SimWorldView() {
           </div>
         </div>
       )}
+
+      {/* 3D scenery FPS counter in uncluttered bottom-left corner */}
+      <div
+        className={`pointer-events-none absolute left-3 z-20 select-none rounded border border-subtle bg-black/60 px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums backdrop-blur-sm ${
+          showXray && hud?.diagnostics ? 'bottom-10' : 'bottom-3'
+        } ${
+          renderFps >= 45 ? 'text-emerald-300' : renderFps >= 25 ? 'text-amber-300' : 'text-rose-400'
+        }`}
+      >
+        {/* i18n-exempt: FPS diagnostic counter */}
+        3D {renderFps} FPS
+      </div>
 
       {/* X-ray force-arrow legend: a single compact row (dot + label per force),
           not a card, so it reads at a glance without covering the view. Tucked

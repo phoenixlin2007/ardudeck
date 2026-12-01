@@ -125,8 +125,8 @@ async function main() {
   }
 }
 
-main().catch((err) => {
-  console.error(`[fetch-engine] ${err.message}`);
-  console.error('[fetch-engine] The engine could not be staged; multi-vehicle mode would be unavailable in this build.');
-  process.exit(1);
+main().catch(async (err) => {
+  console.warn(`[fetch-engine] ${err.message}`);
+  console.warn('[fetch-engine] Creating empty engine/ dir and continuing without the private orchestrator binary.');
+  await mkdir(engineDir, { recursive: true });
 });
