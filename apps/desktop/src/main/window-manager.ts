@@ -93,18 +93,26 @@ export function getMainWindow(): BrowserWindow | null {
   return mainWindow;
 }
 
+/** True only when a BrowserWindow's renderer mainFrame is alive and ready to receive IPC. */
+function isWindowSendable(win: BrowserWindow | null | undefined): win is BrowserWindow {
+  if (!win || win.isDestroyed()) return false;
+  const wc = win.webContents;
+  if (!wc || wc.isDestroyed() || wc.isCrashed() || wc.isLoadingMainFrame()) return false;
+  return true;
+}
+
 /**
  * Get all live windows (main + detached + dockview popouts). Used by
  * safeSend/broadcast to push IPC events to every window at once.
  */
 export function getAllWindows(): BrowserWindow[] {
   const out: BrowserWindow[] = [];
-  if (mainWindow && !mainWindow.isDestroyed()) out.push(mainWindow);
+  if (isWindowSendable(mainWindow)) out.push(mainWindow);
   for (const reg of detached.values()) {
-    if (!reg.win.isDestroyed() && !reg.win.webContents.isDestroyed()) out.push(reg.win);
+    if (isWindowSendable(reg.win)) out.push(reg.win);
   }
   for (const win of secondaryWindows) {
-    if (!win.isDestroyed() && !win.webContents.isDestroyed()) out.push(win);
+    if (isWindowSendable(win)) out.push(win);
   }
   return out;
 }
@@ -219,6 +227,19 @@ export function openDetachedWindow(req: OpenDetachedRequest): string {
 
   win.on('ready-to-show', () => win.show());
 
+  win.webContents.on('render-process-gone', (_event, details) => {
+    console.error(`[WindowManager] Detached window "${id}" renderer exited: reason=${details.reason} exitCode=${details.exitCode}`);
+    detached.delete(id);
+    if (!win.isDestroyed()) win.destroy();
+    if (isWindowSendable(mainWindow)) {
+      mainWindow.webContents.send(IPC_CHANNELS.WINDOW_DETACHED_CLOSED, id);
+    }
+  });
+
+  win.webContents.on('did-fail-load', (_event, errorCode, errorDesc) => {
+    console.error(`[WindowManager] Detached window "${id}" failed to load (${errorCode}): ${errorDesc}`);
+  });
+
   const reg: RegisteredWindow = {
     id,
     componentId: req.componentId,
@@ -254,12 +275,12 @@ export function openDetachedWindow(req: OpenDetachedRequest): string {
     detached.delete(id);
     const list = workspaceStore.get('detachedWindows', []);
     workspaceStore.set('detachedWindows', list.filter((w) => w.id !== id));
-    if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
+    if (isWindowSendable(mainWindow)) {
       mainWindow.webContents.send(IPC_CHANNELS.WINDOW_DETACHED_CLOSED, id);
     }
   });
 
-  if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
+  if (isWindowSendable(mainWindow)) {
     const info: DetachedWindowInfo = {
       id,
       componentId: req.componentId,

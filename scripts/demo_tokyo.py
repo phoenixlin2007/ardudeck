@@ -10,6 +10,8 @@ past major Tokyo landmarks in 3D view.
 
 Usage:
   python3 scripts/demo_tokyo.py
+  python3 scripts/demo_tokyo.py --ip 192.168.1.50
+  python3 scripts/demo_tokyo.py --ip 192.168.1.50 --ip 192.168.1.51:14551
   python3 scripts/demo_tokyo.py --ardupilot-dir ~/ardupilot --speedup 1
   python3 scripts/demo_tokyo.py --route-only   # Print route distance without starting SITL
 """
@@ -220,12 +222,32 @@ def get_lan_ip() -> str:
     return "127.0.0.1"
 
 
-class GcsBridge:
-    """Bridges raw MAVLink bytes to local ArduDeck (UDP) and remote/mobile GCS (TCP/UDP)."""
+def parse_udp_targets(ips: Optional[List[str]], default_port: int) -> List[Tuple[str, int]]:
+    """Build deduplicated UDP (host, port) list, always including 127.0.0.1:default_port."""
+    targets: List[Tuple[str, int]] = [("127.0.0.1", default_port)]
+    if not ips:
+        return targets
+    for raw in ips:
+        for entry in raw.split(","):
+            entry = entry.strip()
+            if not entry:
+                continue
+            if ":" in entry:
+                host, port_str = entry.rsplit(":", 1)
+                addr = (host.strip(), int(port_str.strip()))
+            else:
+                addr = (entry, default_port)
+            if addr not in targets:
+                targets.append(addr)
+    return targets
 
-    def __init__(self, local_udp_port: int, remote_tcp_port: int) -> None:
+
+class GcsBridge:
+    """Bridges raw MAVLink bytes to localhost and optional extra remote GCSes (UDP) + TCP."""
+
+    def __init__(self, udp_targets: List[Tuple[str, int]], remote_tcp_port: int) -> None:
         self.lan_ip = get_lan_ip()
-        self.local_target = ("127.0.0.1", local_udp_port)
+        self.udp_targets = udp_targets
         self.local_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.local_sock.setblocking(False)
 
@@ -237,10 +259,11 @@ class GcsBridge:
         self.tcp_clients: List[socket.socket] = []
 
     def broadcast(self, raw_bytes: bytes) -> None:
-        try:
-            self.local_sock.sendto(raw_bytes, self.local_target)
-        except Exception:
-            pass
+        for target in self.udp_targets:
+            try:
+                self.local_sock.sendto(raw_bytes, target)
+            except Exception:
+                pass
         self._accept_tcp()
         dead: List[socket.socket] = []
         for cli in self.tcp_clients:
@@ -440,8 +463,10 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="ArduDeck Tokyo Fixed-Wing Sightseeing Demo")
     parser.add_argument("--ardupilot-dir", type=str, default=os.environ.get("ARDUPILOT_DIR"),
                         help="Path to ArduPilot repository root (e.g. ~/ardupilot)")
+    parser.add_argument("--ip", "--gcs-ip", dest="gcs_ips", action="append", default=[],
+                        help="Extra target device IP(s) to forward UDP MAVLink to (e.g. --ip 192.168.1.50 or --ip 192.168.1.50:14550). Defaults to localhost (127.0.0.1).")
     parser.add_argument("--gcs-port", type=int, default=14550,
-                        help="Local UDP port where ArduDeck listens (default: 14550)")
+                        help="UDP port where ArduDeck listens (default: 14550)")
     parser.add_argument("--tcp-port", type=int, default=14560,
                         help="LAN TCP server port for mobile/remote GCS (default: 14560)")
     parser.add_argument("--speedup", type=int, default=1,
@@ -483,8 +508,10 @@ def main() -> None:
     procs.append(plane_proc)
     conn = connect_tcp_with_retry(5760, plane_proc, plane_log)
 
-    bridge = GcsBridge(local_udp_port=args.gcs_port, remote_tcp_port=args.tcp_port)
-    print(f"[BRIDGE] Forwarding ArduPlane telemetry to ArduDeck at udp://127.0.0.1:{args.gcs_port}")
+    udp_targets = parse_udp_targets(args.gcs_ips, args.gcs_port)
+    bridge = GcsBridge(udp_targets=udp_targets, remote_tcp_port=args.tcp_port)
+    targets_str = ", ".join(f"udp://{h}:{p}" for h, p in udp_targets)
+    print(f"[BRIDGE] Forwarding ArduPlane telemetry to ArduDeck at {targets_str}")
     print(f"[BRIDGE] Remote / Mobile GCS TCP available at {bridge.lan_ip}:{args.tcp_port}")
 
     # Configure fixed-wing cruise, realistic 16Ah battery, & takeoff parameters

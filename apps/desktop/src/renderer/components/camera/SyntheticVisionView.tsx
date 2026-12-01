@@ -21,6 +21,7 @@ import { useFleetTelemetryStore } from '../../stores/fleet-telemetry-store';
 import { useActiveVehicleStore } from '../../stores/active-vehicle-store';
 import { useVehicleAppearanceStore, resolveVehicleColor } from '../../stores/vehicle-appearance-store';
 import { useCameraStore } from '../../stores/camera-store';
+import { useIsDetached } from '../../stores/workspace-store';
 import { CameraOverlays } from './CameraOverlays';
 import { createSvtScene, type SvtScene, type SvtPose, type SvtPeerVehicle } from './svt/svt-scene';
 import {
@@ -236,6 +237,18 @@ export function SyntheticVisionView({ vehicle, isPrimary, osd, onActivate, strea
   const [g3dAttribution, setG3dAttribution] = useState<string>('Google Photorealistic 3D Tiles');
   const [draftApiKey, setDraftApiKey] = useState('');
   const [renderFps, setRenderFps] = useState<number>(0);
+  // Pause main-window 3D rendering & free Google 3D Tiles VRAM while the 3D Sim World window is open.
+  const simWorldOpen = useIsDetached('sim-world');
+  const pausedBySimWorld = simWorldOpen && !streamSlot;
+  const pausedBySimWorldRef = useRef(pausedBySimWorld);
+  pausedBySimWorldRef.current = pausedBySimWorld;
+  useEffect(() => {
+    if (!pausedBySimWorld) {
+      dirtyRef.current = true;
+    } else {
+      setRenderFps(0);
+    }
+  }, [pausedBySimWorld]);
   useEffect(() => {
     sceneRef.current?.setBuildingStyle({ roofImagery, facades });
     dirtyRef.current = true;
@@ -243,7 +256,7 @@ export function SyntheticVisionView({ vehicle, isPrimary, osd, onActivate, strea
   useEffect(() => {
     const maxSSE = quality === 'high' ? 18 : quality === 'low' ? 48 : 28;
     sceneRef.current?.setGoogle3dTiles({
-      enabled: google3dTiles,
+      enabled: google3dTiles && !pausedBySimWorld,
       apiKey: googleMapsApiKey,
       maxScreenSpaceError: maxSSE,
       onStatusChange: (st, msg) => {
@@ -259,7 +272,7 @@ export function SyntheticVisionView({ vehicle, isPrimary, osd, onActivate, strea
       },
     });
     dirtyRef.current = true;
-  }, [google3dTiles, googleMapsApiKey, quality]);
+  }, [google3dTiles, pausedBySimWorld, googleMapsApiKey, quality]);
   const buildingsTokenRef = useRef(0);
   const [buildingsStatus, setBuildingsStatus] = useState<'idle' | 'loading' | 'ready' | 'error'>('idle');
   const buildingsShownRef = useRef<string | null>(null);
@@ -551,6 +564,12 @@ export function SyntheticVisionView({ vehicle, isPrimary, osd, onActivate, strea
     let fpsFrames = 0;
     let fpsLastAt = performance.now();
     const loop = () => {
+      if (pausedBySimWorldRef.current) {
+        fpsFrames = 0;
+        fpsLastAt = performance.now();
+        raf = requestAnimationFrame(loop);
+        return;
+      }
       const now = performance.now();
       const posBuf = posBufRef.current;
       const attBuf = attBufRef.current;
@@ -953,7 +972,18 @@ export function SyntheticVisionView({ vehicle, isPrimary, osd, onActivate, strea
 
       {position && <CameraOverlays vehicle={vehicle} isPrimary={isPrimary} osd={svtOsd} attitude={overlayAttitude} worldOverlay={worldOverlay} />}
 
-      {!position && (
+      {pausedBySimWorld && (
+        <div className="absolute inset-0 z-30 flex flex-col items-center justify-center gap-2 bg-black/75 p-4 text-center backdrop-blur-sm">
+          {/* i18n-exempt */}
+          <div className="text-xs font-semibold text-sky-300">3D 模擬世界開啟中 — 已自動暫停主視窗 3D 渲染</div>
+          {/* i18n-exempt */}
+          <div className="max-w-xs text-[11px] text-white/65">
+            已暫時釋放主視窗 GPU / Google 3D Tiles 資源，關閉 3D 模擬世界後將自動恢復顯示。
+          </div>
+        </div>
+      )}
+
+      {!position && !pausedBySimWorld && (
         <Center>
           <div className="text-sm text-amber-300">{t('camera:svt.noFix')}</div>
           <div className="max-w-[80%] text-[11px] text-white/60">
