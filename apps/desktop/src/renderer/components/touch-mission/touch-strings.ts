@@ -1,0 +1,282 @@
+import { useMemo } from 'react';
+import { useTranslation } from 'react-i18next';
+
+export interface TouchMissionStrings {
+  railLabel: string;
+  launcherButton: string;
+  exitTouchMode: string;
+  connectedLabel: string;
+  disconnectedLabel: string;
+  armedLabel: string;
+  disarmedLabel: string;
+  statsSummary: (count: number, distM: number, timeS: number) => string;
+  downloadFc: string;
+  downloading: string;
+  toolPan: string;
+  toolTapAdd: string;
+  toolDrawPath: string;
+  toolCrosshair: string;
+  undo: string;
+  redo: string;
+  resetNorth: string;
+  zoomIn: string;
+  zoomOut: string;
+  fitMission: string;
+  centerVehicle: string;
+  autoTakeoffRtl: string;
+  addAtCrosshair: (altM: number) => string;
+  defaultAltLabel: string;
+  drawHint: string;
+  crosshairHint: string;
+  tapAddHint: string;
+  previewTitle: (count: number, distM: number) => string;
+  densitySparse: string;
+  densityBalanced: string;
+  densityDetailed: string;
+  splineOn: string;
+  splineOff: string;
+  redraw: string;
+  applyRoute: string;
+  cmdWp: string;
+  cmdSpline: string;
+  cmdLoiter: string;
+  cmdTakeoff: string;
+  cmdLand: string;
+  cmdRtl: string;
+  moveEarlier: string;
+  moveLater: string;
+  deleteWp: string;
+  clearMission: string;
+  confirmClear: string;
+  emptyMissionHint: string;
+  slideToUpload: (count: number) => string;
+  uploading: string;
+  offlineSyncHint: string;
+  previewModeBanner: string;
+  dragWaypointLabel: (num: number) => string;
+  uploadSuccess: string;
+  uploadFailed: string;
+  downloadSuccess: (count: number) => string;
+  downloadFailed: string;
+  safetyAddedTakeoffRtl: string;
+  safetyAlreadyComplete: string;
+  layerCycleTip: string;
+  layerNames: Record<string, string>;
+}
+
+const ZH_TW: TouchMissionStrings = {
+  railLabel: '觸控導航', // i18n-exempt
+  launcherButton: '觸控導航模式', // i18n-exempt
+  exitTouchMode: '返回標準版', // i18n-exempt
+  connectedLabel: '已連線', // i18n-exempt
+  disconnectedLabel: '未連線', // i18n-exempt
+  armedLabel: '解鎖', // i18n-exempt
+  disarmedLabel: '上鎖', // i18n-exempt
+  statsSummary: (count, distM, timeS) =>
+    `${count} 航點 · ${distM >= 1000 ? `${(distM / 1000).toFixed(2)} km` : `${Math.round(distM)} m`} · ~${Math.round(timeS)}s`, // i18n-exempt
+  downloadFc: '下載任務', // i18n-exempt
+  downloading: '下載中…', // i18n-exempt
+  toolPan: '平移', // i18n-exempt
+  toolTapAdd: '點按加點', // i18n-exempt
+  toolDrawPath: '手繪航線', // i18n-exempt
+  toolCrosshair: '準心放點', // i18n-exempt
+  undo: '復原', // i18n-exempt
+  redo: '重做', // i18n-exempt
+  resetNorth: '正北', // i18n-exempt
+  zoomIn: '放大', // i18n-exempt
+  zoomOut: '縮小', // i18n-exempt
+  fitMission: '全覽', // i18n-exempt
+  centerVehicle: '飛機', // i18n-exempt
+  autoTakeoffRtl: '補起降', // i18n-exempt
+  addAtCrosshair: (altM) => `＋ 在準心放點 (${altM}m)`, // i18n-exempt
+  defaultAltLabel: '預設高', // i18n-exempt
+  drawHint: '單指直接在地圖上劃出飛行路線', // i18n-exempt
+  crosshairHint: '移動地圖對準目標後點擊下方放點（支援雙擊上下滑縮放）', // i18n-exempt
+  tapAddHint: '點擊地圖新增航點，按住航點可拖曳（上方顯示防遮擋放大座標）', // i18n-exempt
+  previewTitle: (count, distM) =>
+    `手繪預覽 · ${count} 個航點 (${Math.round(distM)} m)`, // i18n-exempt
+  densitySparse: '精簡', // i18n-exempt
+  densityBalanced: '標準', // i18n-exempt
+  densityDetailed: '細緻', // i18n-exempt
+  splineOn: 'Spline 曲線', // i18n-exempt
+  splineOff: '直線航點', // i18n-exempt
+  redraw: '重畫', // i18n-exempt
+  applyRoute: '套用航線', // i18n-exempt
+  cmdWp: '航點', // i18n-exempt
+  cmdSpline: '曲線', // i18n-exempt
+  cmdLoiter: '盤旋', // i18n-exempt
+  cmdTakeoff: '起飛', // i18n-exempt
+  cmdLand: '降落', // i18n-exempt
+  cmdRtl: '返航', // i18n-exempt
+  moveEarlier: '前移', // i18n-exempt
+  moveLater: '後移', // i18n-exempt
+  deleteWp: '刪除', // i18n-exempt
+  clearMission: '清空', // i18n-exempt
+  confirmClear: '確定清空?', // i18n-exempt
+  emptyMissionHint: '點擊地圖或用「手繪航線」劃出第一條飛行路徑', // i18n-exempt
+  slideToUpload: (count) => `向右滑動上傳 ${count} 個任務點至飛控`, // i18n-exempt
+  uploading: '正在上傳至飛控…', // i18n-exempt
+  offlineSyncHint: '離線規劃中 · 航點已即時同步至標準任務規劃', // i18n-exempt
+  previewModeBanner: '瀏覽器手勢預覽模式（使用線上圖磚）', // i18n-exempt
+  dragWaypointLabel: (num) => `WP #${num}`, // i18n-exempt
+  uploadSuccess: '任務已成功上傳至飛控', // i18n-exempt
+  uploadFailed: '任務上傳失敗，請檢查連線', // i18n-exempt
+  downloadSuccess: (count) => `已從飛控下載 ${count} 個項目`, // i18n-exempt
+  downloadFailed: '下載飛控任務失敗', // i18n-exempt
+  safetyAddedTakeoffRtl: '已補齊起飛與返航指令', // i18n-exempt
+  safetyAlreadyComplete: '任務已包含起飛與返航/降落', // i18n-exempt
+  layerCycleTip: '切換圖資', // i18n-exempt
+  layerNames: {
+    googleSat: 'Google 衛星', // i18n-exempt
+    satellite: 'Esri 衛星', // i18n-exempt
+    osm: '街道地圖', // i18n-exempt
+    dark: '深色地圖', // i18n-exempt
+    terrain: '地形等高', // i18n-exempt
+  },
+};
+
+const ZH_CN: TouchMissionStrings = {
+  ...ZH_TW,
+  railLabel: '触控导航', // i18n-exempt
+  launcherButton: '触控导航模式', // i18n-exempt
+  exitTouchMode: '返回标准版', // i18n-exempt
+  connectedLabel: '已连接', // i18n-exempt
+  disconnectedLabel: '未连接', // i18n-exempt
+  armedLabel: '解锁', // i18n-exempt
+  disarmedLabel: '上锁', // i18n-exempt
+  statsSummary: (count, distM, timeS) =>
+    `${count} 航点 · ${distM >= 1000 ? `${(distM / 1000).toFixed(2)} km` : `${Math.round(distM)} m`} · ~${Math.round(timeS)}s`, // i18n-exempt
+  downloadFc: '下载任务', // i18n-exempt
+  downloading: '下载中…', // i18n-exempt
+  toolTapAdd: '点击加点', // i18n-exempt
+  toolDrawPath: '手绘航线', // i18n-exempt
+  toolCrosshair: '准心放点', // i18n-exempt
+  undo: '撤销', // i18n-exempt
+  centerVehicle: '飞机', // i18n-exempt
+  autoTakeoffRtl: '补起降', // i18n-exempt
+  addAtCrosshair: (altM) => `＋ 在准心放点 (${altM}m)`, // i18n-exempt
+  defaultAltLabel: '默认高', // i18n-exempt
+  drawHint: '单指直接在地图上划出飞行路线', // i18n-exempt
+  crosshairHint: '移动地图对准目标后点击下方放点（支持双击上下滑缩放）', // i18n-exempt
+  tapAddHint: '点击地图添加航点，按住航点可拖动（上方显示防遮挡放大坐标）', // i18n-exempt
+  previewTitle: (count, distM) =>
+    `手绘预览 · ${count} 个航点 (${Math.round(distM)} m)`, // i18n-exempt
+  densitySparse: '精简', // i18n-exempt
+  densityBalanced: '标准', // i18n-exempt
+  densityDetailed: '细致', // i18n-exempt
+  splineOn: 'Spline 曲线', // i18n-exempt
+  splineOff: '直线航点', // i18n-exempt
+  redraw: '重画', // i18n-exempt
+  applyRoute: '应用航线', // i18n-exempt
+  cmdWp: '航点', // i18n-exempt
+  cmdSpline: '曲线', // i18n-exempt
+  cmdLoiter: '盘旋', // i18n-exempt
+  cmdTakeoff: '起飞', // i18n-exempt
+  cmdLand: '降落', // i18n-exempt
+  cmdRtl: '返航', // i18n-exempt
+  moveEarlier: '前移', // i18n-exempt
+  moveLater: '后移', // i18n-exempt
+  deleteWp: '删除', // i18n-exempt
+  confirmClear: '确定清空?', // i18n-exempt
+  emptyMissionHint: '点击地图或用「手绘航线」划出第一条飞行路径', // i18n-exempt
+  slideToUpload: (count) => `向右滑动上传 ${count} 个任务点至飞控`, // i18n-exempt
+  uploading: '正在上传至飞控…', // i18n-exempt
+  offlineSyncHint: '离线规划中 · 航点已实时同步至标准任务规划', // i18n-exempt
+  previewModeBanner: '浏览器手势预览模式（使用在线瓦片）', // i18n-exempt
+  uploadSuccess: '任务已成功上传至飞控', // i18n-exempt
+  uploadFailed: '任务上传失败，请检查连接', // i18n-exempt
+  downloadSuccess: (count) => `已从飞控下载 ${count} 个项目`, // i18n-exempt
+  downloadFailed: '下载飞控任务失败', // i18n-exempt
+  safetyAddedTakeoffRtl: '已补齐起飞与返航指令', // i18n-exempt
+  safetyAlreadyComplete: '任务已包含起飞与返航/降落', // i18n-exempt
+  layerCycleTip: '切换图层', // i18n-exempt
+  layerNames: {
+    googleSat: 'Google 卫星', // i18n-exempt
+    satellite: 'Esri 卫星', // i18n-exempt
+    osm: '街道地图', // i18n-exempt
+    dark: '深色地图', // i18n-exempt
+    terrain: '地形等高', // i18n-exempt
+  },
+};
+
+const EN: TouchMissionStrings = {
+  railLabel: 'Touch Nav', // i18n-exempt
+  launcherButton: 'Touch Nav Mode', // i18n-exempt
+  exitTouchMode: 'Standard View', // i18n-exempt
+  connectedLabel: 'Connected', // i18n-exempt
+  disconnectedLabel: 'Offline', // i18n-exempt
+  armedLabel: 'ARMED', // i18n-exempt
+  disarmedLabel: 'DISARMED', // i18n-exempt
+  statsSummary: (count, distM, timeS) =>
+    `${count} WP · ${distM >= 1000 ? `${(distM / 1000).toFixed(2)} km` : `${Math.round(distM)} m`} · ~${Math.round(timeS)}s`, // i18n-exempt
+  downloadFc: 'Download', // i18n-exempt
+  downloading: 'Downloading…', // i18n-exempt
+  toolPan: 'Pan', // i18n-exempt
+  toolTapAdd: 'Tap Add', // i18n-exempt
+  toolDrawPath: 'Draw Path', // i18n-exempt
+  toolCrosshair: 'Crosshair', // i18n-exempt
+  undo: 'Undo', // i18n-exempt
+  redo: 'Redo', // i18n-exempt
+  resetNorth: 'North', // i18n-exempt
+  zoomIn: 'Zoom In', // i18n-exempt
+  zoomOut: 'Zoom Out', // i18n-exempt
+  fitMission: 'Fit', // i18n-exempt
+  centerVehicle: 'Vehicle', // i18n-exempt
+  autoTakeoffRtl: 'Takeoff/RTL', // i18n-exempt
+  addAtCrosshair: (altM) => `+ Drop WP at Center (${altM}m)`, // i18n-exempt
+  defaultAltLabel: 'Default Alt', // i18n-exempt
+  drawHint: 'Draw a flight path directly on the map with one finger', // i18n-exempt
+  crosshairHint: 'Pan map under reticle, tap below to drop (double-tap + drag zooms)', // i18n-exempt
+  tapAddHint: 'Tap map to add WP · Drag any pin (magnifier stays above fingertip)', // i18n-exempt
+  previewTitle: (count, distM) =>
+    `Path Preview · ${count} WPs (${Math.round(distM)} m)`, // i18n-exempt
+  densitySparse: 'Sparse', // i18n-exempt
+  densityBalanced: 'Balanced', // i18n-exempt
+  densityDetailed: 'Detailed', // i18n-exempt
+  splineOn: 'Spline', // i18n-exempt
+  splineOff: 'Straight', // i18n-exempt
+  redraw: 'Redraw', // i18n-exempt
+  applyRoute: 'Apply Path', // i18n-exempt
+  cmdWp: 'WP', // i18n-exempt
+  cmdSpline: 'Spline', // i18n-exempt
+  cmdLoiter: 'Loiter', // i18n-exempt
+  cmdTakeoff: 'Takeoff', // i18n-exempt
+  cmdLand: 'Land', // i18n-exempt
+  cmdRtl: 'RTL', // i18n-exempt
+  moveEarlier: 'Earlier', // i18n-exempt
+  moveLater: 'Later', // i18n-exempt
+  deleteWp: 'Delete', // i18n-exempt
+  clearMission: 'Clear', // i18n-exempt
+  confirmClear: 'Confirm Clear?', // i18n-exempt
+  emptyMissionHint: 'Tap map or choose Draw Path to sketch your first route', // i18n-exempt
+  slideToUpload: (count) => `Slide to Upload ${count} Items to FC`, // i18n-exempt
+  uploading: 'Uploading to FC…', // i18n-exempt
+  offlineSyncHint: 'Offline planning · Synced live with standard Mission view', // i18n-exempt
+  previewModeBanner: 'Browser Gesture Preview Mode (online raster tiles)', // i18n-exempt
+  dragWaypointLabel: (num) => `WP #${num}`, // i18n-exempt
+  uploadSuccess: 'Mission uploaded to FC', // i18n-exempt
+  uploadFailed: 'Mission upload failed', // i18n-exempt
+  downloadSuccess: (count) => `Downloaded ${count} items from FC`, // i18n-exempt
+  downloadFailed: 'Failed to download mission from FC', // i18n-exempt
+  safetyAddedTakeoffRtl: 'Added missing Takeoff / RTL', // i18n-exempt
+  safetyAlreadyComplete: 'Mission already has Takeoff and RTL / Land', // i18n-exempt
+  layerCycleTip: 'Switch Map Layer', // i18n-exempt
+  layerNames: {
+    googleSat: 'Google Sat', // i18n-exempt
+    satellite: 'Esri Sat', // i18n-exempt
+    osm: 'Street', // i18n-exempt
+    dark: 'Dark', // i18n-exempt
+    terrain: 'Terrain', // i18n-exempt
+  },
+};
+
+export function useTouchStrings(): TouchMissionStrings {
+  const { i18n } = useTranslation();
+  const lang = i18n.language || 'en';
+  return useMemo(() => {
+    const norm = lang.toLowerCase();
+    if (norm === 'zh-tw' || norm === 'zh-hk' || norm === 'zh-hant') return ZH_TW;
+    if (norm.startsWith('zh')) return ZH_CN;
+    return EN;
+  }, [lang]);
+}

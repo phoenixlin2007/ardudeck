@@ -17,6 +17,7 @@ import { WarpStarfield } from './components/tribute/WarpStarfield';
 import { ParametersView } from './components/parameters/ParametersView';
 import { DeepLinkInstallPrompt } from './components/modules/DeepLinkInstallPrompt';
 import { MissionPlanningView } from './components/mission';
+import { TouchMissionLauncher } from './components/touch-mission/TouchMissionLauncher';
 import { SettingsView } from './components/settings';
 import { FirmwareFlashView } from './components/firmware';
 import CliView from './components/cli/CliView';
@@ -1399,6 +1400,7 @@ function App() {
       <MountPoint name="floatingOverlay" />
     </div>
     <ModuleDock />
+    <TouchMissionLauncher />
     <ModuleProposalDialog />
     <ProductionWriteDialog />
     <DroneCanReviewDialog />

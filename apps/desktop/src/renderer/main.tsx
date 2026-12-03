@@ -10,6 +10,8 @@ import { initPseudoTx } from './stores/pseudo-tx-store';
 import { initVehicleProfiles } from './stores/vehicle-profile-store';
 import { initVehicleCalibration } from './stores/vehicle-calibration-store';
 import { initRendererI18n, I18nRoot } from './i18n';
+import { TouchMissionOverlay } from './components/touch-mission/TouchMissionOverlay';
+import { useTouchMissionStore } from './stores/touch-mission-store';
 import './styles/globals.css';
 
 // Pop-out windows share this same renderer bundle/entry. The main window opens
@@ -19,28 +21,44 @@ import './styles/globals.css';
 // The inspector names and decodes messages straight from MESSAGE_REGISTRY, so the
 // renderer needs the dialect too, not just the main process.
 registerArduDeckDialect();
-initVehicleProfiles();
-initVehicleCalibration();
 
 const params = new URLSearchParams(window.location.search);
 const isDetached = params.get('detached') === '1';
 // ArduDeck OS desktop surface (`--desktop-surface`): map, SVT and instruments only.
 const isSurface = params.get('surface') === '1';
+const isTouchPreview = params.get('touch-preview') === '1';
+const hasElectron = typeof window !== 'undefined' && Boolean((window as unknown as { electronAPI?: unknown }).electronAPI);
 
-// Every window, main and pop-out alike: the handset has to follow you into the popped-out
-// 3D view, and only whichever window has focus gets to drive (see the store).
-initPseudoTx();
+if (hasElectron) {
+  initVehicleProfiles();
+  initVehicleCalibration();
+  // Every window, main and pop-out alike: the handset has to follow you into the popped-out
+  // 3D view, and only whichever window has focus gets to drive (see the store).
+  initPseudoTx();
+}
+
+if (isTouchPreview && hasElectron) {
+  useTouchMissionStore.getState().open();
+}
+
+const rootElement = isSurface
+  ? <SurfaceRoot />
+  : isDetached
+    ? <DetachedRoot />
+    : isTouchPreview && !hasElectron
+      ? <TouchMissionOverlay standalonePreview />
+      : <App />;
 
 void initRendererI18n().then(() => {
   ReactDOM.createRoot(document.getElementById('root')!).render(
     <React.StrictMode>
-      <I18nRoot>{isSurface ? <SurfaceRoot /> : isDetached ? <DetachedRoot /> : <App />}</I18nRoot>
+      <I18nRoot>{rootElement}</I18nRoot>
     </React.StrictMode>,
   );
 });
 
 // Dev-only: initialize test driver IPC handlers (main window only — pop-outs
 // don't need test driver hooks). Uses import.meta.env.DEV for Vite tree-shaking.
-if (import.meta.env.DEV && !isDetached) {
+if (import.meta.env.DEV && !isDetached && hasElectron) {
   import('./testing/ipc-handlers');
 }

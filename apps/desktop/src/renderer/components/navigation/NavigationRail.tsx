@@ -1,6 +1,8 @@
 import { useTranslation } from 'react-i18next';
 import { useEffect, useState } from 'react';
-import { Film } from 'lucide-react';
+import { Film, Hand } from 'lucide-react';
+import { useTouchMissionStore } from '../../stores/touch-mission-store';
+import { useTouchStrings } from '../touch-mission/touch-strings';
 import { MediaGallery } from '../camera/MediaGallery';
 import { useNavigationStore, type ViewId } from '../../stores/navigation-store';
 import { useConnectionStore } from '../../stores/connection-store';
@@ -247,6 +249,8 @@ interface NavigationRailProps {
 
 export function NavigationRail({ onViewChange }: NavigationRailProps) {
   const { t } = useTranslation();
+  const touchStrings = useTouchStrings();
+  const touchMissionOpen = useTouchMissionStore((s) => s.isOpen);
   const { currentView, setView } = useNavigationStore();
   const connectionState = useConnectionStore((s) => s.connectionState);
 
@@ -348,6 +352,24 @@ export function NavigationRail({ onViewChange }: NavigationRailProps) {
           </div>
         </button>
       ))}
+
+      {/* Touch Mission Navigation Overlay trigger */}
+      <button
+        type="button"
+        onClick={() => useTouchMissionStore.getState().open()}
+        className={`nav-rail-item relative w-10 h-10 rounded-lg flex items-center justify-center transition-all duration-200 group ${
+          touchMissionOpen
+            ? 'bg-sky-500/20 text-sky-400'
+            : 'text-content-tertiary hover:text-sky-300 hover:bg-surface-raised'
+        }`}
+        title={touchStrings.launcherButton}
+      >
+        <Hand className="w-5 h-5" />
+        <span className="nav-rail-short">{touchStrings.railLabel}</span>
+        <div className="absolute left-full ml-2 px-2 py-1 bg-surface-solid text-content text-xs rounded opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all whitespace-nowrap z-50 shadow-lg">
+          {touchStrings.launcherButton}
+        </div>
+      </button>
 
       {/* Separator */}
       <div className="w-6 h-px bg-surface-raised my-2" />
