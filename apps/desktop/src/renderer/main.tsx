@@ -45,7 +45,7 @@ const rootElement = isSurface
   ? <SurfaceRoot />
   : isDetached
     ? <DetachedRoot />
-    : isTouchPreview && !hasElectron
+    : !hasElectron
       ? <TouchMissionOverlay standalonePreview />
       : <App />;
 

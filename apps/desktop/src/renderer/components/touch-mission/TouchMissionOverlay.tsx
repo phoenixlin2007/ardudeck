@@ -2,7 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
+  Check,
+  ChevronDown,
+  ChevronUp,
   Compass,
+  Copy,
   Crosshair,
   Download,
   Hand,
@@ -18,6 +22,7 @@ import {
   RotateCcw,
   Trash2,
   Undo2,
+  Wifi,
   X,
 } from 'lucide-react';
 import {
@@ -46,7 +51,16 @@ import {
   processFreehandStroke,
   strokeDistanceMeters,
 } from './freehand-path';
+import { QrCodeSvg } from './QrCodeSvg';
 import { SlideToConfirm } from './SlideToConfirm';
+import { useTouchLayoutMode } from './touch-layout';
+import {
+  sendTouchLanCommand,
+  sendTouchLanRequest,
+  useTouchLanClientStore,
+  useTouchLanRemoteClient,
+} from './touch-lan-client';
+import { useTouchLanHostStore } from './touch-lan-host';
 import {
   TOUCH_LAYER_KEYS,
   TouchMissionMap,
@@ -85,6 +99,31 @@ export function TouchMissionOverlay({ standalonePreview = false }: TouchMissionO
   const rootRef = useRef<HTMLDivElement>(null);
   const mapHandleRef = useRef<TouchMissionMapHandle>(null);
 
+  const layoutMode = useTouchLayoutMode();
+  const isPhonePortrait = layoutMode === 'phone-portrait';
+  const isPhoneLandscape = layoutMode === 'phone-landscape';
+  const isPhone = isPhonePortrait || isPhoneLandscape;
+  const [dockCollapsed, setDockCollapsed] = useState(false);
+
+  useEffect(() => {
+    // Auto-collapse dock in cramped phone landscape; auto-expand when returning to tablet/handheld.
+    setDockCollapsed(isPhoneLandscape);
+  }, [isPhoneLandscape]);
+
+  useTouchLanRemoteClient(standalonePreview);
+  const remoteLinkState = useTouchLanClientStore((c) => c.linkState);
+  const remoteHostAddr = useTouchLanClientStore((c) => c.hostAddress);
+  const isRemoteConnected = standalonePreview && remoteLinkState === 'connected';
+  const hostLanStatus = useTouchLanHostStore((h) => h.status);
+  const [lanPopoverOpen, setLanPopoverOpen] = useState(false);
+  const [selectedLanUrl, setSelectedLanUrl] = useState<string | null>(null);
+  const [copiedUrl, setCopiedUrl] = useState<string | null>(null);
+
+  const activeLanUrl =
+    selectedLanUrl && hostLanStatus.urls.includes(selectedLanUrl)
+      ? selectedLanUrl
+      : (hostLanStatus.urls[0] ?? null);
+
   const {
     tool,
     defaultAltitudeM,
@@ -106,6 +145,7 @@ export function TouchMissionOverlay({ standalonePreview = false }: TouchMissionO
   const groups = useMissionStore((m) => m.groups);
   const isLoading = useMissionStore((m) => m.isLoading);
   const progress = useMissionStore((m) => m.progress);
+  const missionError = useMissionStore((m) => m.error);
   const canUndo = useMissionStore((m) => m._canUndo);
   const canRedo = useMissionStore((m) => m._canRedo);
   const addWaypoint = useMissionStore((m) => m.addWaypoint);
@@ -153,6 +193,21 @@ export function TouchMissionOverlay({ standalonePreview = false }: TouchMissionO
     const id = window.setTimeout(() => setToast(null), 2600);
     return () => window.clearTimeout(id);
   }, [toast]);
+
+  const lastMissionErrorRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (missionError && missionError !== lastMissionErrorRef.current) {
+      showNotice(missionError, 'err');
+    }
+    lastMissionErrorRef.current = missionError;
+  }, [missionError, showNotice]);
+
+  // Expand dock automatically if user taps a waypoint on a phone while dock is collapsed
+  useEffect(() => {
+    if (selectedSeq !== null && isPhone && dockCollapsed) {
+      setDockCollapsed(false);
+    }
+  }, [selectedSeq, isPhone, dockCollapsed]);
 
   useEffect(() => {
     if (!confirmClearArmed) return;
@@ -216,26 +271,89 @@ export function TouchMissionOverlay({ standalonePreview = false }: TouchMissionO
     setStoredMapLayer(next);
   }, [activeLayer, setStoredMapLayer]);
 
+  const doAddWaypoint = useCallback(
+    (lat: number, lon: number, alt: number) => {
+      if (isRemoteConnected) {
+        sendTouchLanCommand({ type: 'addWaypoint', lat, lon, alt });
+      } else {
+        addWaypoint(lat, lon, alt);
+      }
+    },
+    [isRemoteConnected, addWaypoint],
+  );
+
+  const doUpdateWaypoint = useCallback(
+    (seq: number, updates: Partial<MissionItem>) => {
+      if (isRemoteConnected) {
+        sendTouchLanCommand({ type: 'updateWaypoint', seq, updates });
+      } else {
+        updateWaypoint(seq, updates);
+      }
+    },
+    [isRemoteConnected, updateWaypoint],
+  );
+
+  const doRemoveWaypoint = useCallback(
+    (seq: number) => {
+      if (isRemoteConnected) {
+        sendTouchLanCommand({ type: 'removeWaypoint', seq });
+      } else {
+        removeWaypoint(seq);
+      }
+    },
+    [isRemoteConnected, removeWaypoint],
+  );
+
+  const doReorderWaypoints = useCallback(
+    (fromSeq: number, toSeq: number) => {
+      if (isRemoteConnected) {
+        sendTouchLanCommand({ type: 'reorderWaypoints', fromSeq, toSeq });
+      } else {
+        reorderWaypoints(fromSeq, toSeq);
+      }
+    },
+    [isRemoteConnected, reorderWaypoints],
+  );
+
+  const doClearMission = useCallback(() => {
+    if (isRemoteConnected) {
+      sendTouchLanCommand({ type: 'clearMission' });
+    } else {
+      clearMission();
+      useSurveyStore.getState().deactivateSurvey();
+    }
+  }, [isRemoteConnected, clearMission]);
+
+  const doUndo = useCallback(() => {
+    if (isRemoteConnected) sendTouchLanCommand({ type: 'undo' });
+    else undo();
+  }, [isRemoteConnected, undo]);
+
+  const doRedo = useCallback(() => {
+    if (isRemoteConnected) sendTouchLanCommand({ type: 'redo' });
+    else redo();
+  }, [isRemoteConnected, redo]);
+
   const handleTapAdd = useCallback(
     (lat: number, lon: number) => {
-      addWaypoint(lat, lon, defaultAltitudeM);
+      doAddWaypoint(lat, lon, defaultAltitudeM);
     },
-    [addWaypoint, defaultAltitudeM],
+    [doAddWaypoint, defaultAltitudeM],
   );
 
   const handleMoveWaypoint = useCallback(
     (seq: number, lat: number, lon: number) => {
-      updateWaypoint(seq, { latitude: lat, longitude: lon });
+      doUpdateWaypoint(seq, { latitude: lat, longitude: lon });
       setSelectedSeq(seq);
     },
-    [updateWaypoint, setSelectedSeq],
+    [doUpdateWaypoint, setSelectedSeq],
   );
 
   const handleDropAtCrosshair = useCallback(() => {
     const center = mapHandleRef.current?.getCenter();
     if (!center) return;
-    addWaypoint(center.lat, center.lon, defaultAltitudeM);
-  }, [addWaypoint, defaultAltitudeM]);
+    doAddWaypoint(center.lat, center.lon, defaultAltitudeM);
+  }, [doAddWaypoint, defaultAltitudeM]);
 
   const handleApplyDraftStroke = useCallback(() => {
     if (!draftSimplified || draftSimplified.length < 2) {
@@ -246,12 +364,16 @@ export function TouchMissionOverlay({ standalonePreview = false }: TouchMissionO
       altitudeM: defaultAltitudeM,
       spline: effectiveSpline,
     });
-    const prevLen = useMissionStore.getState().missionItems.length;
-    insertMissionItems(items);
-    setSelectedSeq(prevLen + items.length - 1);
+    if (isRemoteConnected) {
+      sendTouchLanCommand({ type: 'insertMissionItems', items });
+    } else {
+      const prevLen = useMissionStore.getState().missionItems.length;
+      insertMissionItems(items);
+      setSelectedSeq(prevLen + items.length - 1);
+    }
     setDraftStroke(null);
     setTool('pan');
-  }, [draftSimplified, defaultAltitudeM, effectiveSpline, insertMissionItems, setSelectedSeq, setDraftStroke, setTool]);
+  }, [draftSimplified, defaultAltitudeM, effectiveSpline, isRemoteConnected, insertMissionItems, setSelectedSeq, setDraftStroke, setTool]);
 
   const handleAutoTakeoffRtl = useCallback(() => {
     const cur = useMissionStore.getState().missionItems;
@@ -270,6 +392,12 @@ export function TouchMissionOverlay({ standalonePreview = false }: TouchMissionO
 
     if (hasTakeoff && hasEnding) {
       showNotice(s.safetyAlreadyComplete, 'info');
+      return;
+    }
+
+    if (isRemoteConnected) {
+      sendTouchLanCommand({ type: 'autoTakeoffRtl', defaultAltitudeM });
+      showNotice(s.safetyAddedTakeoffRtl, 'ok');
       return;
     }
 
@@ -301,32 +429,44 @@ export function TouchMissionOverlay({ standalonePreview = false }: TouchMissionO
     if (added) {
       showNotice(s.safetyAddedTakeoffRtl, 'ok');
     }
-  }, [defaultAltitudeM, groups, insertMissionItems, isAirVehicle, reorderWaypoints, s.safetyAddedTakeoffRtl, s.safetyAlreadyComplete, showNotice]);
+  }, [defaultAltitudeM, groups, insertMissionItems, isAirVehicle, isRemoteConnected, reorderWaypoints, s.safetyAddedTakeoffRtl, s.safetyAlreadyComplete, showNotice]);
 
   const handleUpload = useCallback(async () => {
+    if (isRemoteConnected) {
+      const res = await sendTouchLanRequest('uploadMission');
+      const ok = Boolean(res?.ok);
+      showNotice(ok ? s.uploadSuccess : (res?.message || s.uploadFailed), ok ? 'ok' : 'err');
+      return;
+    }
     const ok = await uploadMission();
     showNotice(ok ? s.uploadSuccess : s.uploadFailed, ok ? 'ok' : 'err');
-  }, [uploadMission, s.uploadSuccess, s.uploadFailed, showNotice]);
+  }, [isRemoteConnected, uploadMission, s.uploadSuccess, s.uploadFailed, showNotice]);
 
   const handleDownload = useCallback(async () => {
+    if (isRemoteConnected) {
+      const res = await sendTouchLanRequest('fetchMission');
+      if (res?.ok) showNotice(s.downloadSuccess(res.count ?? useMissionStore.getState().missionItems.length), 'ok');
+      else showNotice(res?.message || s.downloadFailed, 'err');
+      return;
+    }
     await fetchMission();
     const err = useMissionStore.getState().error;
     const count = useMissionStore.getState().missionItems.length;
     if (err) showNotice(s.downloadFailed, 'err');
     else showNotice(s.downloadSuccess(count), 'ok');
-  }, [fetchMission, s.downloadFailed, s.downloadSuccess, showNotice]);
+  }, [isRemoteConnected, fetchMission, s.downloadFailed, s.downloadSuccess, showNotice]);
 
   const handleChangeCommand = useCallback(
     (wp: MissionItem, nextCmd: number) => {
       if (nextCmd === MAV_CMD.NAV_RETURN_TO_LAUNCH) {
-        updateWaypoint(wp.seq, {
+        doUpdateWaypoint(wp.seq, {
           command: nextCmd,
           latitude: 0,
           longitude: 0,
           altitude: 0,
         });
       } else if (nextCmd === MAV_CMD.NAV_TAKEOFF) {
-        updateWaypoint(wp.seq, {
+        doUpdateWaypoint(wp.seq, {
           command: nextCmd,
           latitude: 0,
           longitude: 0,
@@ -336,24 +476,42 @@ export function TouchMissionOverlay({ standalonePreview = false }: TouchMissionO
       } else {
         const center = mapHandleRef.current?.getCenter();
         const needsCoords = wp.latitude === 0 && wp.longitude === 0 && center;
-        updateWaypoint(wp.seq, {
+        doUpdateWaypoint(wp.seq, {
           command: nextCmd,
           ...(needsCoords ? { latitude: center.lat, longitude: center.lon } : {}),
           altitude: wp.altitude > 0 ? wp.altitude : defaultAltitudeM,
         });
       }
     },
-    [defaultAltitudeM, updateWaypoint],
+    [defaultAltitudeM, doUpdateWaypoint],
   );
 
   const adjustSelectedAlt = useCallback(
     (delta: number) => {
       if (!selectedItem) return;
       const next = Math.max(0, Math.min(500, Math.round(selectedItem.altitude + delta)));
-      updateWaypoint(selectedItem.seq, { altitude: next });
+      doUpdateWaypoint(selectedItem.seq, { altitude: next });
     },
-    [selectedItem, updateWaypoint],
+    [selectedItem, doUpdateWaypoint],
   );
+
+  const handleToggleLanServer = useCallback(async () => {
+    const api = window.electronAPI;
+    if (!api?.touchLanStart || !api?.touchLanStop) return;
+    if (hostLanStatus.running) {
+      const st = await api.touchLanStop();
+      useTouchLanHostStore.getState().setStatus(st);
+    } else {
+      const st = await api.touchLanStart();
+      useTouchLanHostStore.getState().setStatus(st);
+    }
+  }, [hostLanStatus.running]);
+
+  const handleCopyUrl = useCallback((url: string) => {
+    void navigator.clipboard?.writeText(url).catch(() => {});
+    setCopiedUrl(url);
+    window.setTimeout(() => setCopiedUrl((cur) => (cur === url ? null : cur)), 1800);
+  }, []);
 
   const isUploading = isLoading && progress?.operation === 'upload';
   const isDownloading = isLoading && progress?.operation === 'download';
@@ -382,7 +540,7 @@ export function TouchMissionOverlay({ standalonePreview = false }: TouchMissionO
   return (
     <div
       ref={rootRef}
-      style={{ touchAction: 'none' }}
+      style={{ touchAction: 'none', height: '100dvh' }}
       onContextMenu={(e) => e.preventDefault()}
       className="fixed inset-0 z-[1500] bg-[#0a0a0f] text-white select-none overflow-hidden"
     >
@@ -416,8 +574,15 @@ export function TouchMissionOverlay({ standalonePreview = false }: TouchMissionO
         </div>
       )}
 
-      {/* Top Floating Pill Bar */}
-      <div className="pointer-events-none fixed top-3 inset-x-4 z-30 flex items-center justify-between gap-3">
+      {/* Top Floating Pill Bar (Safe-Area aware for iPhone notch / Dynamic Island & Android) */}
+      <div
+        className="pointer-events-none fixed inset-x-0 z-30 flex items-center justify-between gap-2"
+        style={{
+          top: 'calc(0.5rem + env(safe-area-inset-top, 0px))',
+          paddingLeft: 'calc(0.75rem + env(safe-area-inset-left, 0px))',
+          paddingRight: 'calc(0.75rem + env(safe-area-inset-right, 0px))',
+        }}
+      >
         {/* Left: Telemetry & Mission Status Pill */}
         <div className="pointer-events-auto flex items-center gap-2.5 px-3.5 py-2 rounded-full bg-slate-950/80 border border-white/15 backdrop-blur-md shadow-xl text-xs min-w-0">
           <span
@@ -480,6 +645,121 @@ export function TouchMissionOverlay({ standalonePreview = false }: TouchMissionO
           )}
 
           {!standalonePreview && (
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => setLanPopoverOpen((v) => !v)}
+                style={{ touchAction: 'manipulation' }}
+                className={`h-10 px-3 rounded-full border backdrop-blur-md shadow-lg text-xs font-medium active:scale-95 transition flex items-center gap-1.5 ${
+                  hostLanStatus.clientCount > 0
+                    ? 'bg-emerald-950/90 border-emerald-400/50 text-emerald-200'
+                    : hostLanStatus.running
+                    ? 'bg-slate-950/80 border-sky-400/40 text-sky-200 hover:bg-slate-900'
+                    : 'bg-slate-950/80 border-white/15 text-slate-300 hover:bg-slate-900'
+                }`}
+              >
+                <Wifi className={`w-4 h-4 ${hostLanStatus.running ? 'text-emerald-400' : 'text-slate-400'}`} />
+                <span className="hidden sm:inline">{s.lanButton}</span>
+                {hostLanStatus.clientCount > 0 && (
+                  <span className="px-1.5 py-0.5 rounded-full bg-emerald-500 text-slate-950 text-[10px] font-bold tabular-nums leading-none">
+                    {hostLanStatus.clientCount}
+                  </span>
+                )}
+              </button>
+
+              {lanPopoverOpen && (
+                <>
+                  <div className="fixed inset-0 z-40" onClick={() => setLanPopoverOpen(false)} />
+                  <div
+                    className="absolute right-0 top-12 z-50 w-[min(340px,calc(100vw-2rem))] max-h-[calc(100vh-5rem)] overflow-y-auto rounded-2xl bg-slate-950/95 border border-white/20 backdrop-blur-xl shadow-2xl p-4 flex flex-col gap-3 text-left"
+                    style={{ touchAction: 'pan-y' }}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="text-sm font-bold text-white">{s.lanTitle}</div>
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-semibold shrink-0 ${
+                          hostLanStatus.running
+                            ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/40'
+                            : 'bg-white/10 text-slate-400'
+                        }`}
+                      >
+                        {hostLanStatus.running ? s.lanRunning : s.lanStopped}
+                      </span>
+                    </div>
+
+                    {hostLanStatus.running && activeLanUrl && (
+                      <div className="flex flex-col items-center gap-2 py-1">
+                        <QrCodeSvg value={activeLanUrl} label={s.lanScanHint} />
+                        <p className="text-[11px] text-slate-300 text-center">{s.lanScanHint}</p>
+                      </div>
+                    )}
+
+                    <p className="text-xs text-slate-400 leading-relaxed">{s.lanDesc}</p>
+
+                    {hostLanStatus.running && hostLanStatus.urls.length > 0 && (
+                      <div className="flex flex-col gap-1.5">
+                        {hostLanStatus.urls.map((url) => {
+                          const isCurrent = url === activeLanUrl;
+                          return (
+                            <div
+                              key={url}
+                              onClick={() => setSelectedLanUrl(url)}
+                              className={`flex items-center justify-between gap-2 px-3 py-2 rounded-xl border cursor-pointer transition ${
+                                isCurrent
+                                  ? 'bg-sky-500/15 border-sky-400/50'
+                                  : 'bg-white/5 border-white/10 hover:bg-white/10'
+                              }`}
+                            >
+                              <span className="font-mono text-xs text-sky-300 truncate select-text">{url}</span>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleCopyUrl(url);
+                                }}
+                                style={{ touchAction: 'manipulation' }}
+                                className="shrink-0 h-8 px-2.5 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-medium text-white flex items-center gap-1 active:scale-95"
+                              >
+                                {copiedUrl === url ? (
+                                  <>
+                                    <Check className="w-3.5 h-3.5 text-emerald-400" />
+                                    <span>{s.lanCopied}</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <Copy className="w-3.5 h-3.5" />
+                                    <span>{s.lanCopy}</span>
+                                  </>
+                                )}
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    <div className="flex items-center justify-between gap-2 pt-1 border-t border-white/10">
+                      <span className="text-xs text-slate-300">{s.lanClients(hostLanStatus.clientCount)}</span>
+                      <button
+                        type="button"
+                        onClick={() => void handleToggleLanServer()}
+                        style={{ touchAction: 'manipulation' }}
+                        className={`h-9 px-3.5 rounded-xl text-xs font-semibold active:scale-95 transition ${
+                          hostLanStatus.running
+                            ? 'bg-rose-500/20 border border-rose-400/40 text-rose-200'
+                            : 'bg-emerald-500 text-slate-950'
+                        }`}
+                      >
+                        {hostLanStatus.running ? s.lanStop : s.lanStart}
+                      </button>
+                    </div>
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+
+          {!standalonePreview && (
             <button
               type="button"
               onClick={close}
@@ -494,10 +774,28 @@ export function TouchMissionOverlay({ standalonePreview = false }: TouchMissionO
       </div>
 
       {/* Mode Hint / Standalone Preview / Toast Banner */}
-      <div className="pointer-events-none fixed top-16 inset-x-4 z-30 flex flex-col items-center gap-1.5">
-        {standalonePreview && (
-          <div className="px-3 py-1 rounded-full bg-indigo-950/85 border border-indigo-400/40 backdrop-blur text-[11px] text-indigo-200 shadow">
-            {s.previewModeBanner}
+      <div
+        className="pointer-events-none fixed inset-x-4 z-30 flex flex-col items-center gap-1"
+        style={{ top: 'calc(3.5rem + env(safe-area-inset-top, 0px))' }}
+      >
+        {standalonePreview && (!isPhoneLandscape || remoteLinkState !== 'connected') && (
+          <div
+            className={`px-3 py-1 rounded-full border backdrop-blur text-[11px] shadow flex items-center gap-1.5 ${
+              remoteLinkState === 'connected'
+                ? 'bg-emerald-950/85 border-emerald-400/50 text-emerald-200'
+                : remoteLinkState === 'connecting'
+                ? 'bg-amber-950/85 border-amber-400/40 text-amber-200'
+                : 'bg-indigo-950/85 border-indigo-400/40 text-indigo-200'
+            }`}
+          >
+            <Wifi className="w-3.5 h-3.5" />
+            <span className="truncate max-w-[75vw]">
+              {remoteLinkState === 'connected'
+                ? s.lanRemoteConnected(remoteHostAddr)
+                : remoteLinkState === 'connecting'
+                ? s.lanRemoteConnecting
+                : s.lanRemoteOffline}
+            </span>
           </div>
         )}
         {toast ? (
@@ -512,7 +810,7 @@ export function TouchMissionOverlay({ standalonePreview = false }: TouchMissionO
           >
             {toast.text}
           </div>
-        ) : (
+        ) : !isPhone ? (
           <div className="px-3 py-1 rounded-full bg-slate-950/65 border border-white/10 backdrop-blur text-[11px] text-slate-300">
             {tool === 'draw-path'
               ? s.drawHint
@@ -520,112 +818,177 @@ export function TouchMissionOverlay({ standalonePreview = false }: TouchMissionO
               ? s.crosshairHint
               : s.tapAddHint}
           </div>
-        )}
+        ) : null}
       </div>
 
-      {/* Left Thumb Rail: Modes + Undo/Redo (16px safe inset from left edge) */}
-      <div className="fixed left-4 top-1/2 -translate-y-1/2 z-30 flex flex-col gap-2">
-        {toolButtons.map((btn) => {
-          const active = tool === btn.id;
-          return (
-            <button
-              key={btn.id}
-              type="button"
-              onClick={() => setTool(btn.id)}
-              style={{ touchAction: 'manipulation' }}
-              className={`w-[54px] h-[54px] rounded-2xl border backdrop-blur-md shadow-lg flex flex-col items-center justify-center gap-0.5 active:scale-95 transition ${
-                active
-                  ? 'bg-sky-500 border-sky-300 text-slate-950 shadow-sky-500/30'
-                  : 'bg-slate-950/80 border-white/15 text-slate-100 hover:bg-slate-900'
-              }`}
-            >
-              {btn.icon}
-              <span className="text-[10px] font-semibold leading-none">{btn.label}</span>
-            </button>
-          );
-        })}
-
-        <div className="h-px w-8 mx-auto bg-white/15 my-0.5" />
-
-        <button
-          type="button"
-          disabled={!canUndo}
-          onClick={undo}
-          style={{ touchAction: 'manipulation' }}
-          className="w-[54px] h-[48px] rounded-2xl bg-slate-950/80 border border-white/15 backdrop-blur-md shadow-lg flex flex-col items-center justify-center gap-0.5 text-slate-100 active:scale-95 transition disabled:opacity-35"
+      {/* Left Thumb Rail:
+          - tablet-handheld (Steam Deck / ROG Ally / iPad / Mac): full 54px vertical thumb rail
+          - phone-landscape (iPhone / Android landscape): compact 2x3 icon grid (<=140px tall)
+          - phone-portrait: hidden here and rendered as a bottom horizontal bar above the dock */}
+      {!isPhonePortrait && (
+        <div
+          className={`fixed top-1/2 -translate-y-1/2 z-30 ${
+            isPhoneLandscape ? 'grid grid-cols-2 gap-1.5' : 'flex flex-col gap-2'
+          }`}
+          style={{ left: 'calc(0.75rem + env(safe-area-inset-left, 0px))' }}
         >
-          <Undo2 className="w-4 h-4" />
-          <span className="text-[10px] font-medium leading-none">{s.undo}</span>
-        </button>
+          {toolButtons.map((btn) => {
+            const active = tool === btn.id;
+            return (
+              <button
+                key={btn.id}
+                type="button"
+                onClick={() => setTool(btn.id)}
+                style={{ touchAction: 'manipulation' }}
+                aria-label={btn.label}
+                className={`${
+                  isPhoneLandscape ? 'w-[42px] h-[42px] rounded-xl' : 'w-[54px] h-[54px] rounded-2xl gap-0.5'
+                } border backdrop-blur-md shadow-lg flex flex-col items-center justify-center active:scale-95 transition ${
+                  active
+                    ? 'bg-sky-500 border-sky-300 text-slate-950 shadow-sky-500/30'
+                    : 'bg-slate-950/80 border-white/15 text-slate-100 hover:bg-slate-900'
+                }`}
+              >
+                {btn.icon}
+                {!isPhoneLandscape && <span className="text-[10px] font-semibold leading-none">{btn.label}</span>}
+              </button>
+            );
+          })}
 
-        <button
-          type="button"
-          disabled={!canRedo}
-          onClick={redo}
-          style={{ touchAction: 'manipulation' }}
-          className="w-[54px] h-[48px] rounded-2xl bg-slate-950/80 border border-white/15 backdrop-blur-md shadow-lg flex flex-col items-center justify-center gap-0.5 text-slate-100 active:scale-95 transition disabled:opacity-35"
-        >
-          <Redo2 className="w-4 h-4" />
-          <span className="text-[10px] font-medium leading-none">{s.redo}</span>
-        </button>
-      </div>
+          {!isPhoneLandscape && <div className="h-px w-8 mx-auto bg-white/15 my-0.5" />}
 
-      {/* Right Thumb Rail: Compass, Zoom +/-, Fit, Vehicle, Auto Takeoff/RTL (16px safe inset) */}
-      <div className="fixed right-4 top-1/2 -translate-y-1/2 z-30 flex flex-col gap-2">
+          <button
+            type="button"
+            disabled={!canUndo}
+            onClick={doUndo}
+            style={{ touchAction: 'manipulation' }}
+            aria-label={s.undo}
+            className={`${
+              isPhoneLandscape ? 'w-[42px] h-[42px] rounded-xl' : 'w-[54px] h-[48px] rounded-2xl gap-0.5'
+            } bg-slate-950/80 border border-white/15 backdrop-blur-md shadow-lg flex flex-col items-center justify-center text-slate-100 active:scale-95 transition disabled:opacity-35`}
+          >
+            <Undo2 className="w-4 h-4" />
+            {!isPhoneLandscape && <span className="text-[10px] font-medium leading-none">{s.undo}</span>}
+          </button>
+
+          <button
+            type="button"
+            disabled={!canRedo}
+            onClick={doRedo}
+            style={{ touchAction: 'manipulation' }}
+            aria-label={s.redo}
+            className={`${
+              isPhoneLandscape ? 'w-[42px] h-[42px] rounded-xl' : 'w-[54px] h-[48px] rounded-2xl gap-0.5'
+            } bg-slate-950/80 border border-white/15 backdrop-blur-md shadow-lg flex flex-col items-center justify-center text-slate-100 active:scale-95 transition disabled:opacity-35`}
+          >
+            <Redo2 className="w-4 h-4" />
+            {!isPhoneLandscape && <span className="text-[10px] font-medium leading-none">{s.redo}</span>}
+          </button>
+        </div>
+      )}
+
+      {/* Right Thumb Rail:
+          - phone-portrait: pinned top-right below status bar (compact 44px icon stack, never overlaps dock)
+          - phone-landscape: compact 2x3 icon grid on right edge
+          - tablet-handheld: full 54px vertical thumb rail */}
+      <div
+        className={`fixed z-30 ${
+          isPhonePortrait
+            ? 'flex flex-col gap-1.5'
+            : isPhoneLandscape
+            ? 'top-1/2 -translate-y-1/2 grid grid-cols-2 gap-1.5'
+            : 'top-1/2 -translate-y-1/2 flex flex-col gap-2'
+        }`}
+        style={{
+          right: 'calc(0.75rem + env(safe-area-inset-right, 0px))',
+          ...(isPhonePortrait ? { top: 'calc(5.25rem + env(safe-area-inset-top, 0px))' } : {}),
+        }}
+      >
         <button
           type="button"
           onClick={() => mapHandleRef.current?.resetNorth()}
           style={{ touchAction: 'manipulation' }}
-          className="w-[54px] h-[50px] rounded-2xl bg-slate-950/80 border border-white/15 backdrop-blur-md shadow-lg flex flex-col items-center justify-center gap-0.5 text-slate-100 active:scale-95 transition"
+          className={`${
+            isPhone ? 'w-[42px] h-[42px] rounded-xl' : 'w-[54px] h-[50px] rounded-2xl gap-0.5'
+          } bg-slate-950/80 border border-white/15 backdrop-blur-md shadow-lg flex flex-col items-center justify-center text-slate-100 active:scale-95 transition`}
           aria-label={s.resetNorth}
         >
           <Compass
             className="w-5 h-5 text-sky-400 transition-transform"
             style={{ transform: `rotate(${-bearingDeg}deg)` }}
           />
-          <span className="text-[10px] font-medium leading-none">{s.resetNorth}</span>
+          {!isPhone && <span className="text-[10px] font-medium leading-none">{s.resetNorth}</span>}
         </button>
 
-        <div className="flex flex-col rounded-2xl overflow-hidden border border-white/15 bg-slate-950/80 backdrop-blur-md shadow-lg">
-          <button
-            type="button"
-            onClick={() => mapHandleRef.current?.zoomIn()}
-            style={{ touchAction: 'manipulation' }}
-            className="w-[54px] h-[46px] flex items-center justify-center text-white hover:bg-white/10 active:bg-white/20"
-            aria-label={s.zoomIn}
-          >
-            <Plus className="w-5 h-5" />
-          </button>
-          <div className="h-px bg-white/15" />
-          <button
-            type="button"
-            onClick={() => mapHandleRef.current?.zoomOut()}
-            style={{ touchAction: 'manipulation' }}
-            className="w-[54px] h-[46px] flex items-center justify-center text-white hover:bg-white/10 active:bg-white/20"
-            aria-label={s.zoomOut}
-          >
-            <Minus className="w-5 h-5" />
-          </button>
-        </div>
+        {isPhoneLandscape ? (
+          <>
+            <button
+              type="button"
+              onClick={() => mapHandleRef.current?.zoomIn()}
+              style={{ touchAction: 'manipulation' }}
+              className="w-[42px] h-[42px] rounded-xl bg-slate-950/80 border border-white/15 backdrop-blur-md shadow-lg flex items-center justify-center text-white active:scale-95"
+              aria-label={s.zoomIn}
+            >
+              <Plus className="w-5 h-5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => mapHandleRef.current?.zoomOut()}
+              style={{ touchAction: 'manipulation' }}
+              className="w-[42px] h-[42px] rounded-xl bg-slate-950/80 border border-white/15 backdrop-blur-md shadow-lg flex items-center justify-center text-white active:scale-95"
+              aria-label={s.zoomOut}
+            >
+              <Minus className="w-5 h-5" />
+            </button>
+          </>
+        ) : (
+          <div className={`flex flex-col overflow-hidden border border-white/15 bg-slate-950/80 backdrop-blur-md shadow-lg ${isPhonePortrait ? 'rounded-xl' : 'rounded-2xl'}`}>
+            <button
+              type="button"
+              onClick={() => mapHandleRef.current?.zoomIn()}
+              style={{ touchAction: 'manipulation' }}
+              className={`${isPhonePortrait ? 'w-[42px] h-[38px]' : 'w-[54px] h-[46px]'} flex items-center justify-center text-white hover:bg-white/10 active:bg-white/20`}
+              aria-label={s.zoomIn}
+            >
+              <Plus className="w-4 h-4" />
+            </button>
+            <div className="h-px bg-white/15" />
+            <button
+              type="button"
+              onClick={() => mapHandleRef.current?.zoomOut()}
+              style={{ touchAction: 'manipulation' }}
+              className={`${isPhonePortrait ? 'w-[42px] h-[38px]' : 'w-[54px] h-[46px]'} flex items-center justify-center text-white hover:bg-white/10 active:bg-white/20`}
+              aria-label={s.zoomOut}
+            >
+              <Minus className="w-4 h-4" />
+            </button>
+          </div>
+        )}
 
         <button
           type="button"
           onClick={() => mapHandleRef.current?.fitMission()}
           style={{ touchAction: 'manipulation' }}
-          className="w-[54px] h-[48px] rounded-2xl bg-slate-950/80 border border-white/15 backdrop-blur-md shadow-lg flex flex-col items-center justify-center gap-0.5 text-slate-100 active:scale-95 transition"
+          aria-label={s.fitMission}
+          className={`${
+            isPhone ? 'w-[42px] h-[42px] rounded-xl' : 'w-[54px] h-[48px] rounded-2xl gap-0.5'
+          } bg-slate-950/80 border border-white/15 backdrop-blur-md shadow-lg flex flex-col items-center justify-center text-slate-100 active:scale-95 transition`}
         >
           <Maximize2 className="w-4 h-4 text-emerald-400" />
-          <span className="text-[10px] font-medium leading-none">{s.fitMission}</span>
+          {!isPhone && <span className="text-[10px] font-medium leading-none">{s.fitMission}</span>}
         </button>
 
         <button
           type="button"
           onClick={() => mapHandleRef.current?.centerOnVehicle()}
           style={{ touchAction: 'manipulation' }}
-          className="w-[54px] h-[48px] rounded-2xl bg-slate-950/80 border border-white/15 backdrop-blur-md shadow-lg flex flex-col items-center justify-center gap-0.5 text-slate-100 active:scale-95 transition"
+          aria-label={s.centerVehicle}
+          className={`${
+            isPhone ? 'w-[42px] h-[42px] rounded-xl' : 'w-[54px] h-[48px] rounded-2xl gap-0.5'
+          } bg-slate-950/80 border border-white/15 backdrop-blur-md shadow-lg flex flex-col items-center justify-center text-slate-100 active:scale-95 transition`}
         >
           <Navigation className="w-4 h-4 text-sky-300" />
-          <span className="text-[10px] font-medium leading-none">{s.centerVehicle}</span>
+          {!isPhone && <span className="text-[10px] font-medium leading-none">{s.centerVehicle}</span>}
         </button>
 
         {missionItems.length > 0 && (
@@ -633,16 +996,69 @@ export function TouchMissionOverlay({ standalonePreview = false }: TouchMissionO
             type="button"
             onClick={handleAutoTakeoffRtl}
             style={{ touchAction: 'manipulation' }}
-            className="w-[54px] h-[52px] rounded-2xl bg-amber-950/85 border border-amber-400/40 backdrop-blur-md shadow-lg flex flex-col items-center justify-center gap-0.5 text-amber-200 active:scale-95 transition"
+            aria-label={s.autoTakeoffRtl}
+            className={`${
+              isPhone ? 'w-[42px] h-[42px] rounded-xl' : 'w-[54px] h-[52px] rounded-2xl gap-0.5'
+            } bg-amber-950/85 border border-amber-400/40 backdrop-blur-md shadow-lg flex flex-col items-center justify-center text-amber-200 active:scale-95 transition`}
           >
             <PlaneTakeoff className="w-4 h-4 text-amber-300" />
-            <span className="text-[10px] font-semibold leading-none">{s.autoTakeoffRtl}</span>
+            {!isPhone && <span className="text-[10px] font-semibold leading-none">{s.autoTakeoffRtl}</span>}
           </button>
         )}
       </div>
 
-      {/* Bottom Dock: Freehand Preview OR Crosshair CTA + Carousel + Slide-to-Upload */}
-      <div className="pointer-events-none fixed bottom-3 inset-x-4 z-30 flex flex-col items-center gap-2.5">
+      {/* Bottom Dock: Safe-Area aware + Phone Portrait horizontal tool strip + Collapsible dock */}
+      <div
+        className="pointer-events-none fixed inset-x-0 z-30 flex flex-col items-center gap-2"
+        style={{
+          bottom: 'calc(0.5rem + env(safe-area-inset-bottom, 0px))',
+          paddingLeft: 'calc(0.75rem + env(safe-area-inset-left, 0px))',
+          paddingRight: 'calc(0.75rem + env(safe-area-inset-right, 0px))',
+        }}
+      >
+        {/* Phone Portrait Horizontal Tool Bar (single-hand thumb zone right above bottom dock) */}
+        {isPhonePortrait && draftStroke === null && (
+          <div className="pointer-events-auto flex items-center gap-1.5 px-2 py-1.5 rounded-2xl bg-slate-950/85 border border-white/15 backdrop-blur-xl shadow-xl">
+            {toolButtons.map((btn) => {
+              const active = tool === btn.id;
+              return (
+                <button
+                  key={btn.id}
+                  type="button"
+                  onClick={() => setTool(btn.id)}
+                  style={{ touchAction: 'manipulation' }}
+                  className={`h-11 px-2.5 rounded-xl flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold active:scale-95 transition ${
+                    active ? 'bg-sky-500 text-slate-950' : 'text-slate-200 hover:bg-white/10'
+                  }`}
+                >
+                  {btn.icon}
+                  <span className="leading-none">{btn.label}</span>
+                </button>
+              );
+            })}
+            <div className="w-px h-7 bg-white/15 mx-0.5" />
+            <button
+              type="button"
+              disabled={!canUndo}
+              onClick={doUndo}
+              style={{ touchAction: 'manipulation' }}
+              aria-label={s.undo}
+              className="w-10 h-11 rounded-xl flex items-center justify-center text-slate-200 disabled:opacity-30 active:scale-95"
+            >
+              <Undo2 className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              disabled={!canRedo}
+              onClick={doRedo}
+              style={{ touchAction: 'manipulation' }}
+              aria-label={s.redo}
+              className="w-10 h-11 rounded-xl flex items-center justify-center text-slate-200 disabled:opacity-30 active:scale-95"
+            >
+              <Redo2 className="w-4 h-4" />
+            </button>
+          </div>
+        )}
         {/* Drop at Center CTA when in Crosshair mode */}
         {tool === 'crosshair' && draftStroke === null && (
           <button
@@ -764,9 +1180,35 @@ export function TouchMissionOverlay({ standalonePreview = false }: TouchMissionO
               </button>
             </div>
           </div>
+        ) : isPhone && dockCollapsed ? (
+          /* Collapsed compact pill on phones to maximize map view */
+          <button
+            type="button"
+            onClick={() => setDockCollapsed(false)}
+            style={{ touchAction: 'manipulation' }}
+            className="pointer-events-auto h-11 px-4 rounded-full bg-slate-950/90 border border-white/20 backdrop-blur-xl shadow-2xl flex items-center gap-2 text-xs font-semibold text-white active:scale-95 transition"
+          >
+            <ChevronUp className="w-4 h-4 text-sky-400" />
+            <span>{s.expandDock}</span>
+            <span className="px-2 py-0.5 rounded-full bg-sky-500/20 text-sky-300 tabular-nums">
+              {missionItems.length}
+            </span>
+          </button>
         ) : (
           /* Standard Touch Mission Dock */
-          <div className="pointer-events-auto w-full max-w-3xl rounded-3xl bg-slate-950/85 border border-white/15 backdrop-blur-xl shadow-2xl p-3 flex flex-col gap-2.5">
+          <div className={`pointer-events-auto w-full ${isPhoneLandscape ? 'max-w-xl' : 'max-w-3xl'} rounded-3xl bg-slate-950/85 border border-white/15 backdrop-blur-xl shadow-2xl p-2.5 sm:p-3 flex flex-col gap-2`}>
+            {isPhone && (
+              <button
+                type="button"
+                onClick={() => setDockCollapsed(true)}
+                style={{ touchAction: 'manipulation' }}
+                className="mx-auto -mt-1 px-4 py-0.5 rounded-full text-[10px] text-slate-400 hover:text-slate-200 flex items-center gap-1"
+                aria-label={s.collapseDock}
+              >
+                <ChevronDown className="w-3.5 h-3.5" />
+                <span>{s.collapseDock}</span>
+              </button>
+            )}
             {/* Selected Waypoint Inspector */}
             {selectedItem && (
               <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-white/10">
@@ -837,7 +1279,7 @@ export function TouchMissionOverlay({ standalonePreview = false }: TouchMissionO
                   <button
                     type="button"
                     disabled={selectedItem.seq <= 0}
-                    onClick={() => reorderWaypoints(selectedItem.seq, selectedItem.seq - 1)}
+                    onClick={() => doReorderWaypoints(selectedItem.seq, selectedItem.seq - 1)}
                     style={{ touchAction: 'manipulation' }}
                     className="h-9 px-2.5 rounded-xl bg-white/10 text-slate-100 disabled:opacity-30 flex items-center gap-1 text-xs active:scale-95"
                     aria-label={s.moveEarlier}
@@ -847,7 +1289,7 @@ export function TouchMissionOverlay({ standalonePreview = false }: TouchMissionO
                   <button
                     type="button"
                     disabled={selectedItem.seq >= missionItems.length - 1}
-                    onClick={() => reorderWaypoints(selectedItem.seq, selectedItem.seq + 1)}
+                    onClick={() => doReorderWaypoints(selectedItem.seq, selectedItem.seq + 1)}
                     style={{ touchAction: 'manipulation' }}
                     className="h-9 px-2.5 rounded-xl bg-white/10 text-slate-100 disabled:opacity-30 flex items-center gap-1 text-xs active:scale-95"
                     aria-label={s.moveLater}
@@ -856,7 +1298,7 @@ export function TouchMissionOverlay({ standalonePreview = false }: TouchMissionO
                   </button>
                   <button
                     type="button"
-                    onClick={() => removeWaypoint(selectedItem.seq)}
+                    onClick={() => doRemoveWaypoint(selectedItem.seq)}
                     style={{ touchAction: 'manipulation' }}
                     className="h-9 px-3 rounded-xl bg-rose-500/20 border border-rose-400/40 text-rose-200 flex items-center gap-1 text-xs font-semibold active:scale-95"
                   >
@@ -940,8 +1382,7 @@ export function TouchMissionOverlay({ standalonePreview = false }: TouchMissionO
                   type="button"
                   onClick={() => {
                     if (confirmClearArmed) {
-                      clearMission();
-                      useSurveyStore.getState().deactivateSurvey();
+                      doClearMission();
                       setConfirmClearArmed(false);
                     } else {
                       setConfirmClearArmed(true);

@@ -1,10 +1,12 @@
 import { Hand } from 'lucide-react';
 import { useNavigationStore } from '../../stores/navigation-store';
 import { useTouchMissionStore } from '../../stores/touch-mission-store';
+import { useTouchLanHostBridge } from './touch-lan-host';
 import { TouchMissionOverlay } from './TouchMissionOverlay';
 import { useTouchStrings } from './touch-strings';
 
 export function TouchMissionLauncher() {
+  useTouchLanHostBridge();
   const isOpen = useTouchMissionStore((s) => s.isOpen);
   const open = useTouchMissionStore((s) => s.open);
   const currentView = useNavigationStore((s) => s.currentView);

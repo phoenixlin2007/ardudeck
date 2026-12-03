@@ -23,6 +23,7 @@ import type { TrafficBatch, TrafficConfig, TrafficSource, ViewportBbox } from '.
 import type { NtripConfig, NtripStatus, NtripSourcetableResult } from '../shared/ntrip-types.js';
 import type { SystemInfo, NetworkInfo, MetricsData, ProcessInfo, LogEntry, FileEntry, ServiceInfo, ServiceAction, ContainerInfo, ContainerAction, ExtensionInfo } from '@ardudeck/companion-types';
 import type { CargoDetail, InstalledModule, ModuleProgress, PublicCargo, UpdateAvailable } from '../shared/module-types.js';
+import type { TouchLanCommand, TouchLanHostState, TouchLanResult, TouchLanStatus } from '../shared/touch-lan-types.js';
 import type { AppProgress, HangarApp, InstalledApp } from '../shared/app-types.js';
 import type { ParamChange, ParamCheckpoint } from '../shared/param-history-types.js';
 import type { AttitudeData, PositionData, GpsData, BatteryData, VfrHudData, WindData, FlightState, RcChannelsData } from '../shared/telemetry-types.js';
@@ -3061,6 +3062,28 @@ const api = {
   // Procedural frame generator (ardudeck-frame crate)
   generateFrameBlueprint: (req: FrameBlueprintRequest): Promise<FrameBlueprintResult> =>
     ipcRenderer.invoke(IPC_CHANNELS.FRAME_GENERATE_BLUEPRINT, req),
+
+  // Touch Mission LAN companion server (iPad / tablet Wi-Fi bridge)
+  touchLanGetStatus: (): Promise<TouchLanStatus> =>
+    ipcRenderer.invoke(IPC_CHANNELS.TOUCH_LAN_GET_STATUS),
+  touchLanStart: (port?: number): Promise<TouchLanStatus> =>
+    ipcRenderer.invoke(IPC_CHANNELS.TOUCH_LAN_START, port),
+  touchLanStop: (): Promise<TouchLanStatus> =>
+    ipcRenderer.invoke(IPC_CHANNELS.TOUCH_LAN_STOP),
+  onTouchLanStatus: (callback: (status: TouchLanStatus) => void): (() => void) => {
+    const handler = (_: unknown, status: TouchLanStatus) => callback(status);
+    ipcRenderer.on(IPC_CHANNELS.TOUCH_LAN_STATUS, handler);
+    return () => ipcRenderer.removeListener(IPC_CHANNELS.TOUCH_LAN_STATUS, handler);
+  },
+  touchLanPushState: (state: TouchLanHostState): void =>
+    ipcRenderer.send(IPC_CHANNELS.TOUCH_LAN_PUSH_STATE, state),
+  touchLanPushResult: (result: TouchLanResult): void =>
+    ipcRenderer.send(IPC_CHANNELS.TOUCH_LAN_PUSH_RESULT, result),
+  onTouchLanCommand: (callback: (cmd: TouchLanCommand) => void): (() => void) => {
+    const handler = (_: unknown, cmd: TouchLanCommand) => callback(cmd);
+    ipcRenderer.on(IPC_CHANNELS.TOUCH_LAN_COMMAND, handler);
+    return () => ipcRenderer.removeListener(IPC_CHANNELS.TOUCH_LAN_COMMAND, handler);
+  },
 };
 
 // Expose to renderer

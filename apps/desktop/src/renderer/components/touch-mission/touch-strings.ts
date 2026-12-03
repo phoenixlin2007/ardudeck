@@ -62,6 +62,22 @@ export interface TouchMissionStrings {
   safetyAlreadyComplete: string;
   layerCycleTip: string;
   layerNames: Record<string, string>;
+  lanButton: string;
+  lanTitle: string;
+  lanDesc: string;
+  lanRunning: string;
+  lanStopped: string;
+  lanStart: string;
+  lanStop: string;
+  lanClients: (n: number) => string;
+  lanCopy: string;
+  lanCopied: string;
+  lanScanHint: string;
+  collapseDock: string;
+  expandDock: string;
+  lanRemoteConnected: (host: string) => string;
+  lanRemoteConnecting: string;
+  lanRemoteOffline: string;
 }
 
 const ZH_TW: TouchMissionStrings = {
@@ -133,6 +149,22 @@ const ZH_TW: TouchMissionStrings = {
     dark: '深色地圖', // i18n-exempt
     terrain: '地形等高', // i18n-exempt
   },
+  lanButton: '無線連線', // i18n-exempt
+  lanTitle: 'Wi-Fi 觸控裝置連線（手機 / 平板 / 掌機）', // i18n-exempt
+  lanDesc: '在相同 Wi-Fi 下用 iPhone、Android、iPad、Steam Deck 或 ROG Ally 瀏覽器開啟下方網址，即可自動進入觸控導航並即時同步任務與飛控上傳。', // i18n-exempt
+  lanRunning: '服務運行中', // i18n-exempt
+  lanStopped: '已停止', // i18n-exempt
+  lanStart: '啟動服務', // i18n-exempt
+  lanStop: '停止服務', // i18n-exempt
+  lanClients: (n) => `已連線裝置：${n}`, // i18n-exempt
+  lanCopy: '複製網址', // i18n-exempt
+  lanCopied: '已複製', // i18n-exempt
+  lanScanHint: '使用手機或平板相機掃描，即可直接開啟觸控導航', // i18n-exempt
+  collapseDock: '收合面板', // i18n-exempt
+  expandDock: '展開航點與上傳', // i18n-exempt
+  lanRemoteConnected: (host) => `Wi-Fi 已連線主機 (${host})`, // i18n-exempt
+  lanRemoteConnecting: '正在連線至 Mac 主機…', // i18n-exempt
+  lanRemoteOffline: '主機未連線 · 目前為離線預覽模式', // i18n-exempt
 };
 
 const ZH_CN: TouchMissionStrings = {
@@ -197,6 +229,22 @@ const ZH_CN: TouchMissionStrings = {
     dark: '深色地图', // i18n-exempt
     terrain: '地形等高', // i18n-exempt
   },
+  lanButton: '无线连接', // i18n-exempt
+  lanTitle: 'Wi-Fi 触控设备连接（手机 / 平板 / 掌机）', // i18n-exempt
+  lanDesc: '在相同 Wi-Fi 下用 iPhone、Android、iPad、Steam Deck 或 ROG Ally 浏览器打开下方网址，即可自动进入触控导航并实时同步任务与飞控上传。', // i18n-exempt
+  lanRunning: '服务运行中', // i18n-exempt
+  lanStopped: '已停止', // i18n-exempt
+  lanStart: '启动服务', // i18n-exempt
+  lanStop: '停止服务', // i18n-exempt
+  lanClients: (n) => `已连接设备：${n}`, // i18n-exempt
+  lanCopy: '复制网址', // i18n-exempt
+  lanCopied: '已复制', // i18n-exempt
+  lanScanHint: '使用手机或平板相机扫描，即可直接打开触控导航', // i18n-exempt
+  collapseDock: '收起面板', // i18n-exempt
+  expandDock: '展开航点与上传', // i18n-exempt
+  lanRemoteConnected: (host) => `Wi-Fi 已连接主机 (${host})`, // i18n-exempt
+  lanRemoteConnecting: '正在连接至主机…', // i18n-exempt
+  lanRemoteOffline: '主机未连接 · 当前为离线预览模式', // i18n-exempt
 };
 
 const EN: TouchMissionStrings = {
@@ -268,6 +316,22 @@ const EN: TouchMissionStrings = {
     dark: 'Dark', // i18n-exempt
     terrain: 'Terrain', // i18n-exempt
   },
+  lanButton: 'Wi-Fi Link', // i18n-exempt
+  lanTitle: 'Wi-Fi Touch Companion (Phone / Tablet / Handheld)', // i18n-exempt
+  lanDesc: 'Open this URL on iPhone, Android, iPad, Steam Deck, or ROG Ally on the same Wi-Fi to launch Touch Nav and sync missions & FC uploads live.', // i18n-exempt
+  lanRunning: 'Running', // i18n-exempt
+  lanStopped: 'Stopped', // i18n-exempt
+  lanStart: 'Start Server', // i18n-exempt
+  lanStop: 'Stop Server', // i18n-exempt
+  lanClients: (n) => `Connected devices: ${n}`, // i18n-exempt
+  lanCopy: 'Copy URL', // i18n-exempt
+  lanCopied: 'Copied', // i18n-exempt
+  lanScanHint: 'Scan with phone or tablet camera to open Touch Nav', // i18n-exempt
+  collapseDock: 'Hide Panel', // i18n-exempt
+  expandDock: 'Waypoints & Upload', // i18n-exempt
+  lanRemoteConnected: (host) => `Wi-Fi linked to host (${host})`, // i18n-exempt
+  lanRemoteConnecting: 'Connecting to host…', // i18n-exempt
+  lanRemoteOffline: 'Host offline · standalone preview mode', // i18n-exempt
 };
 
 export function useTouchStrings(): TouchMissionStrings {

@@ -20,6 +20,7 @@ import { useEditModeStore } from '../../stores/edit-mode-store';
 import { useTelemetryStore } from '../../stores/telemetry-store';
 import type { TouchTool } from '../../stores/touch-mission-store';
 import { oneFingerZoomFromDelta, strokeDistanceMeters, type LatLon } from './freehand-path';
+import { fitBoundsPaddingForViewport } from './touch-layout';
 import { useTouchStrings } from './touch-strings';
 
 // Use pre-built CSP worker to match Mission3DPanel / Electron packaged builds.
@@ -732,7 +733,8 @@ export const TouchMissionMap = forwardRef<TouchMissionMapHandle, TouchMissionMap
           }
           const bounds = new maplibregl.LngLatBounds(pts[0]!, pts[0]!);
           for (const p of pts) bounds.extend(p);
-          map.fitBounds(bounds, { padding: { top: 96, bottom: 190, left: 90, right: 90 }, duration: 550 });
+          const padding = fitBoundsPaddingForViewport(window.innerWidth, window.innerHeight);
+          map.fitBounds(bounds, { padding, duration: 550 });
         },
         centerOnVehicle: () => {
           const map = mapRef.current;

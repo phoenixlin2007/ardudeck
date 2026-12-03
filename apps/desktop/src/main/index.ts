@@ -19,6 +19,7 @@ import { setupCustomModelsLoader } from './terrain/custom-models-loader.js';
 import { MEDIA_SCHEME_PRIVILEGES, setupMediaProtocol } from './media/media-library.js';
 import { setupDeepLinks, handleStartupArgs, flushPendingDeepLink, deliverDeepLinkUrl } from './modules/deep-link.js';
 import { initWindowManager, restoreDetachedWindows, setupWindowManagerIpc, getMainFullScreen, setMainFullScreen, registerSecondaryWindow } from './window-manager.js';
+import { setupTouchLanServer, stopTouchLanServer } from './touch-lan-server.js';
 import { createSplashWindow, splashSetStatus, closeSplash } from './splash-window.js';
 import { initMainI18n, setupI18nIpc } from './i18n-main.js';
 import { Worker } from 'node:worker_threads';
@@ -445,6 +446,9 @@ app.whenReady().then(() => {
   setupTileCacheHandlers(mainWindow);
   setupBuildingCacheHandlers(mainWindow);
   setupCustomModelsLoader();
+  if (!isDesktopSurface) {
+    setupTouchLanServer(mainWindow);
+  }
 
   splashSetStatus(splash, t('main:mainIndex.splashInitializing'));
 
@@ -523,7 +527,7 @@ async function cleanupWithDeadline(): Promise<void> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     await Promise.race([
-      cleanupOnShutdown(),
+      Promise.all([cleanupOnShutdown(), stopTouchLanServer(false)]),
       new Promise<void>((resolve) => {
         timer = setTimeout(() => {
           console.warn(`[App] Cleanup did not finish in ${SHUTDOWN_DEADLINE_MS} ms, quitting anyway`);
