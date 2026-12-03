@@ -207,6 +207,36 @@ Install, plug in your flight controller via USB (or point ArduDeck at your telem
 >
 > **Auto-updates:** Windows and Linux update in-app with one click. On macOS, ArduDeck notifies you about new versions and opens the release page for manual download until the app is code-signed.
 
+### Steam Deck & Handheld Touch Deployment
+
+For **Steam Deck** (SteamOS / Linux) and **ROG Ally** (Windows), ArduDeck includes a dedicated full-screen **Touch Mission Navigation** mode (also see [Touch Mission Guide](docs/touch-mission-guide.md)):
+
+1. **Install & Launch (Steam Deck Desktop Mode)**:
+   ```bash
+   mkdir -p ~/Applications && cd ~/Applications
+   chmod +x ArduDeck-*.AppImage
+   ./ArduDeck-*.AppImage
+   ```
+   - If SteamOS reports a `SUID sandbox` or namespace permission error, launch with `--no-sandbox`:
+     ```bash
+     ./ArduDeck-*.AppImage --no-sandbox
+     ```
+   - If the AppImage does not launch directly due to FUSE, extract and run it:
+     ```bash
+     ./ArduDeck-*.AppImage --appimage-extract
+     ./squashfs-root/ardudeck --no-sandbox
+     ```
+
+2. **Steam Deck Notes**:
+   - **Desktop Mode vs. Game Mode Multi-Touch**: In Steam Deck **Game Mode**, non-Steam controller templates often emulate the touchscreen as a single-point mouse cursor, blocking two-finger pinch/rotate gestures. Use **Desktop Mode** for native multi-touch, or configure the app's Steam Input template to pass native touch through (double-tap + drag zoom and `+ / -` buttons are also built in).
+   - **USB Serial / Flight Controller Permissions**: SteamOS (`deck` user) may need `uucp` group access for `/dev/ttyACM*` / `/dev/ttyUSB*`:
+     ```bash
+     sudo usermod -aG uucp deck
+     ```
+     Log out / reboot (or replug USB) after running this once.
+   - **Screen Space & Touch UI**: At `1280×800`, click **Touch Nav** in the left rail (or press `F11` for fullscreen) for a mobile-style layout.
+   - **Firmware Compatibility**: Freehand drawing defaults to standard `NAV_WAYPOINT`; `Spline` waypoints are restricted to ArduCopter (Plane, VTOL, Rover, PX4, and iNav automatically use straight waypoints). Clear any previously saved `Spline` mission items before uploading to non-Copter autopilots.
+
 ---
 
 ## Supported Vehicles & Firmware
