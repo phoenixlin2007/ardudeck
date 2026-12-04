@@ -67,7 +67,20 @@
 
 ---
 
-## 6. 各設備與測試模式補充說明
+## 6. 掌機遙控器設定（DJI 風格 美國手 / 日本手）
+
+針對 **ROG Ally** 與 **Steam Deck** 等「觸控螢幕 + 雙搖桿」掌機，ArduDeck 將操作明確分工為 **觸控負責 GCS、實體搖桿專職遙控飛行**（Steam Deck 另可用觸控板輔助點擊）：
+
+1. 點擊觸控介面右上角的 **`RC`（手把圖示）** 按鈕。
+2. 開啟搖桿輸入開關，並選擇設備類型：**`Xbox / ROG Ally`** 或 **`Steam Deck / Controller`**。
+3. 切換 **美國手 (Mode 2)**（左油門偏航／右俯仰橫滾）或 **日本手 (Mode 1)**（左俯仰偏航／右油門橫滾），系統會自動套用與 DJI 遙控器一致的操作方向與掌機搖桿死區／曲線。
+4. **設備快速切換提醒**：
+   - **ROG Ally (Windows)**：按左側 Armoury Crate 快速鍵將控制模式切為 **Gamepad Mode**。
+   - **Steam Deck (Desktop Mode)**：長按右上 `≡` 鍵 2–3 秒切至 **Gamepad Action Set**（需用右觸控板當滑鼠時可按住 `STEAM` + 右觸控板與 `R2`）。
+
+---
+
+## 7. 各設備與測試模式補充說明
 
 - **Steam Deck / ROG Ally**：全螢幕介面已停用瀏覽器整頁雙指縮放與 Windows 長按右鍵白框，按鈕預留安全邊距。
 - **Mac + iPad 並行（Sidecar）**：受限於 macOS 系統限制，Sidecar 模式下手指僅能做雙指縮放/捲動，點擊與手繪航線請使用 **Apple Pencil**。

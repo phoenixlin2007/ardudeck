@@ -207,9 +207,16 @@ Install, plug in your flight controller via USB (or point ArduDeck at your telem
 >
 > **Auto-updates:** Windows and Linux update in-app with one click. On macOS, ArduDeck notifies you about new versions and opens the release page for manual download until the app is code-signed.
 
-### Steam Deck & Handheld Touch Deployment
+### Steam Deck & Handheld Touch Deployment (GCS + RC Transmitter)
 
-For **Steam Deck** (SteamOS / Linux) and **ROG Ally** (Windows), ArduDeck includes a dedicated full-screen **Touch Mission Navigation** mode (also see [Touch Mission Guide](docs/touch-mission-guide.md)):
+For **Steam Deck** (SteamOS / Linux) and **ROG Ally** (Windows), ArduDeck treats the handheld as an integrated **Touch GCS + DJI-style RC Transmitter**:
+- **GCS Operation (Touchscreen + Trackpad)**: All map planning, waypoints, 3D collision checks, and mission uploads use the **touchscreen** (and Steam Deck's trackpad if desired). Joysticks are never bound to map panning or cursor UI.
+- **RC Flight Control (Dual Joysticks — DJI Style)**: Physical left/right sticks are dedicated to flying the aircraft. Open **Touch Nav → `RC`** (top bar) or the **Joystick** panel / SITL **Pseudo Transmitter** card, pick your device (**`Xbox / ROG Ally`** or **`Steam Deck / Steam Controller`**), and switch between **Mode 2 (美國手)** or **Mode 1 (日本手)** — stick axes, throttle direction, deadband (`0.05–0.06`), and expo (`0.25`) apply automatically.
+
+| Stick Mode | Left Stick (左搖桿) | Right Stick (右搖桿) |
+|---|---|---|
+| **Mode 2 (美國手 / DJI Default)** | Throttle ↑↓ · Yaw ←→ (上推油門增、下拉油門減) | Pitch ↑↓ · Roll ←→ (上推前進、下推後退) |
+| **Mode 1 (日本手)** | Pitch ↑↓ · Yaw ←→ | Throttle ↑↓ · Roll ←→ |
 
 1. **Install & Launch (Steam Deck Desktop Mode)**:
    ```bash
@@ -227,8 +234,20 @@ For **Steam Deck** (SteamOS / Linux) and **ROG Ally** (Windows), ArduDeck includ
      ./squashfs-root/ardudeck --no-sandbox
      ```
 
-2. **Steam Deck Notes**:
-   - **Desktop Mode vs. Game Mode Multi-Touch**: In Steam Deck **Game Mode**, non-Steam controller templates often emulate the touchscreen as a single-point mouse cursor, blocking two-finger pinch/rotate gestures. Use **Desktop Mode** for native multi-touch, or configure the app's Steam Input template to pass native touch through (double-tap + drag zoom and `+ / -` buttons are also built in).
+2. **ROG Ally (Windows) Setup Steps**:
+   - **Switch Control Mode to Gamepad**: Press the left-side **Armoury Crate / Command Center** button and set **Control Mode** explicitly to **Gamepad Mode** (do not leave it on *Desktop* or *Auto*, or sticks will act as mouse/arrow keys).
+   - **Select Preset in ArduDeck**: Open **Touch Nav → `RC`** (or the **Joystick** panel), select **`Xbox / ROG Ally`**, and choose **Mode 2 (美國手)** or **Mode 1 (日本手)**.
+   - **GCS Operation**: Use the touchscreen directly for map gestures, tapping/drawing waypoints, 3D Check, and Slide-to-Upload.
+   - **Live Vehicle Handover Note**: Handheld gimbals self-center at `1500 µs`. Before taking RC control in non-altitude-hold modes (e.g., *Stabilize*), pull the throttle stick all the way down (or set Throttle Safe-At to **Centre** when flying in *AltHold* / *Loiter*).
+
+3. **Steam Deck / Steam Controller (SteamOS / Linux) Setup Steps**:
+   - **Option A — Desktop Mode (Recommended: Native Multi-Touch + Gamepad Sticks + Trackpad)**:
+     1. Launch ArduDeck in **Desktop Mode** so two-finger pinch/rotate gestures on the touchscreen work natively.
+     2. **Hold the top-right `≡` (Menu / Start) button for 2–3 seconds** until the Deck beeps to switch Steam Input to the **Gamepad Action Set** — both thumbsticks immediately stream standard controller axes to ArduDeck as your RC transmitter while the touchscreen remains full multi-touch.
+     3. Whenever you want to click small standard-UI controls with the **right trackpad**, hold **`STEAM` + right trackpad** to move the mouse cursor and press **`R2`** to click (or hold `≡` again to toggle back to Desktop mouse mode).
+   - **Option B — Game Mode (Added as Non-Steam Game)**:
+     - In Steam Controller Settings for ArduDeck, choose the **Gamepad with Mouse Trackpad** template, ensure the **Touchscreen** is set to **Native Touchscreen**, keep left/right sticks mapped as standard gamepad sticks for RC flight, and use the **right trackpad + R2** as an optional mouse for GCS controls.
+   - **Steam Controller**: Connect via USB/dongle/Bluetooth with Steam Input active (or Linux raw `hid-steam`), then select **`Steam Deck / Steam Controller`** in ArduDeck (both W3C `standard` and Linux raw 6+ axis `evdev` right-stick offsets are handled automatically).
    - **USB Serial / Flight Controller Permissions**: SteamOS (`deck` user) may need `uucp` group access for `/dev/ttyACM*` / `/dev/ttyUSB*`:
      ```bash
      sudo usermod -aG uucp deck

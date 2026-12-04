@@ -21,7 +21,7 @@ import type { TFunction } from 'i18next';
 import { usePseudoTxStore } from '../stores/pseudo-tx-store';
 import { useConnectionStore } from '../stores/connection-store';
 import { isTrainerActive, onTrainerActive } from '../utils/rc-source-arbiter';
-import type { ChannelSource } from '../utils/pseudo-tx';
+import type { ChannelSource, ControllerDeviceProfile, StickMode } from '../utils/pseudo-tx';
 
 function useTrainerActive(): boolean {
   return useSyncExternalStore((cb) => onTrainerActive(() => cb()), isTrainerActive);
@@ -159,7 +159,8 @@ function MappingPanel(): JSX.Element {
 function DeviceMonitor(): JSX.Element {
   const raw = usePseudoTxStore((s) => s.raw);
   const mappingMode = usePseudoTxStore((s) => s.mappingMode);
-  const standard = mappingMode === 'standard';
+  const deviceProfile = usePseudoTxStore((s) => s.deviceProfile);
+  const standard = mappingMode === 'standard' && deviceProfile === 'custom';
   const { t } = useTranslation();
 
   return (
@@ -220,6 +221,10 @@ export function PseudoTxSwitch(): JSX.Element {
   const mavlinkConnected = connState.isConnected && connState.protocol === 'mavlink';
   const trainerActive = useTrainerActive();
   const deviceName = usePseudoTxStore((s) => s.deviceName);
+  const deviceProfile = usePseudoTxStore((s) => s.deviceProfile);
+  const stickMode = usePseudoTxStore((s) => s.stickMode);
+  const setDeviceProfile = usePseudoTxStore((s) => s.setDeviceProfile);
+  const setStickMode = usePseudoTxStore((s) => s.setStickMode);
   const isTransmitter = usePseudoTxStore((s) => s.isTransmitter);
   const enable = usePseudoTxStore((s) => s.enable);
   const disable = usePseudoTxStore((s) => s.disable);
@@ -245,7 +250,7 @@ export function PseudoTxSwitch(): JSX.Element {
             <h3 className="text-sm font-medium text-content">{t('app:pseudoTx.title')}</h3>
             <p className="text-xs text-content-secondary mt-0.5 truncate" title={detail}>
               {sendError ? <span className="text-amber-400">{sendError}</span> : detail}
-              {enabled && connected && !isTransmitter && (
+              {enabled && connected && !isTransmitter && deviceProfile === 'custom' && (
                 <span className="text-amber-400">{t('app:pseudoTx.gamepadWarning')}</span>
               )}
             </p>
@@ -269,6 +274,54 @@ export function PseudoTxSwitch(): JSX.Element {
           />
         </button>
       </div>
+
+      {enabled && (
+        <div className="mt-3 pt-3 border-t border-subtle flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-1 flex-wrap">
+            {(
+              [
+                ['custom', t('panels:joystickPanel.deviceCustom')],
+                ['xbox', t('panels:joystickPanel.deviceXbox')],
+                ['steamdeck', t('panels:joystickPanel.deviceSteamDeck')],
+              ] as Array<[ControllerDeviceProfile, string]>
+            ).map(([profile, label]) => (
+              <button
+                key={profile}
+                type="button"
+                onClick={() => setDeviceProfile(profile)}
+                className={`px-2 py-1 rounded-lg text-[11px] border transition-colors ${
+                  deviceProfile === profile
+                    ? 'bg-blue-500/20 text-blue-300 border-blue-500/50'
+                    : 'bg-surface-raised text-content-secondary border-subtle hover:text-content'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          <div className="flex items-center gap-1">
+            {(
+              [
+                ['mode2', t('panels:joystickPanel.mode2')],
+                ['mode1', t('panels:joystickPanel.mode1')],
+              ] as Array<[StickMode, string]>
+            ).map(([mode, label]) => (
+              <button
+                key={mode}
+                type="button"
+                onClick={() => setStickMode(mode)}
+                className={`px-2 py-1 rounded-lg text-[11px] border transition-colors ${
+                  stickMode === mode
+                    ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/50'
+                    : 'bg-surface-raised text-content-secondary border-subtle hover:text-content'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
 
       {trainerActive && (
         <p className="mt-3 flex items-center gap-2 text-xs text-amber-400">

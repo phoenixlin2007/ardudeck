@@ -168,7 +168,24 @@
       "radio": "Matching your radio: the joystick has to match what it sends now, so taking over moves nothing.",
       "rules": "Using the vehicle's settings: stick channels from RCMAP, centres from the channel trims, and throttle at zero thrust.",
       "defaults": "Vehicle parameters not loaded yet: assuming channels 1 to 4 and throttle at the bottom."
-    }
+    },
+    "presetTitle": "Controller & Stick Mode",
+    "deviceLabel": "Device",
+    "deviceCustom": "Custom / Radio",
+    "deviceXbox": "Xbox / ROG Ally",
+    "deviceSteamDeck": "Steam Deck / Steam Controller",
+    "stickModeLabel": "Stick Mode",
+    "mode2": "Mode 2 (US)",
+    "mode1": "Mode 1 (JP)",
+    "leftStick": "Left Stick",
+    "rightStick": "Right Stick",
+    "mode2Left": "Throttle ↑↓ · Yaw ←→",
+    "mode2Right": "Pitch ↑↓ · Roll ←→",
+    "mode1Left": "Pitch ↑↓ · Yaw ←→",
+    "mode1Right": "Throttle ↑↓ · Roll ←→",
+    "presetAppliedHint": "DJI-style stick mapping applied automatically (deadband & expo tuned for handheld sticks).",
+    "xboxSetupHint": "ROG Ally: switch Armoury Crate to Gamepad Mode.",
+    "steamDeckSetupHint": "Steam Deck Desktop Mode: hold ≡ (Menu) for 2-3s to switch to Gamepad Action Set; Game Mode: use Gamepad with Mouse Trackpad."
   },
   "mapPanel": {
     "attitude": "Attitude",

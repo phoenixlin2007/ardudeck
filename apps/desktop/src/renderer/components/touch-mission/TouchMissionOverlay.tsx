@@ -10,6 +10,7 @@ import {
   Copy,
   Crosshair,
   Download,
+  Gamepad2,
   Hand,
   Layers,
   Loader2,
@@ -45,6 +46,7 @@ import { getVehicleClass } from '../../../shared/telemetry-types';
 import { useConnectionStore } from '../../stores/connection-store';
 import { useEditModeStore } from '../../stores/edit-mode-store';
 import { useMissionStore } from '../../stores/mission-store';
+import { rcFunctionsFromParams, usePseudoTxStore } from '../../stores/pseudo-tx-store';
 import { useSurveyStore } from '../../stores/survey-store';
 import { useTelemetryStore } from '../../stores/telemetry-store';
 import {
@@ -52,6 +54,8 @@ import {
   type DrawDensity,
   type TouchTool,
 } from '../../stores/touch-mission-store';
+import { useHandoverCheck } from '../../hooks/useHandoverCheck';
+import type { ControllerDeviceProfile, StickMode } from '../../utils/pseudo-tx';
 import {
   buildMissionItemsFromStroke,
   processFreehandStroke,
@@ -129,6 +133,8 @@ export function TouchMissionOverlay({ standalonePreview = false }: TouchMissionO
   const isRemoteConnected = standalonePreview && remoteLinkState === 'connected';
   const hostLanStatus = useTouchLanHostStore((h) => h.status);
   const [lanPopoverOpen, setLanPopoverOpen] = useState(false);
+  const [rcPopoverOpen, setRcPopoverOpen] = useState(false);
+  const [rcControlError, setRcControlError] = useState<string | null>(null);
   const [selectedLanUrl, setSelectedLanUrl] = useState<string | null>(null);
   const [copiedUrl, setCopiedUrl] = useState<string | null>(null);
 
@@ -179,6 +185,24 @@ export function TouchMissionOverlay({ standalonePreview = false }: TouchMissionO
   const flight = useTelemetryStore((t) => t.flight);
   const battery = useTelemetryStore((t) => t.battery);
   const gps = useTelemetryStore((t) => t.gps);
+
+  const rcEnabled = usePseudoTxStore((p) => p.enabled);
+  const rcConnected = usePseudoTxStore((p) => p.connected);
+  const rcDeviceName = usePseudoTxStore((p) => p.deviceName);
+  const rcDeviceProfile = usePseudoTxStore((p) => p.deviceProfile);
+  const rcStickMode = usePseudoTxStore((p) => p.stickMode);
+  const rcChannels = usePseudoTxStore((p) => p.channels);
+  const rcVehicleControl = usePseudoTxStore((p) => p.vehicleControl);
+  const rcVehicleFps = usePseudoTxStore((p) => p.vehicleFps);
+  const rcEnable = usePseudoTxStore((p) => p.enable);
+  const rcDisable = usePseudoTxStore((p) => p.disable);
+  const rcSetDeviceProfile = usePseudoTxStore((p) => p.setDeviceProfile);
+  const rcSetStickMode = usePseudoTxStore((p) => p.setStickMode);
+  const rcEnableVehicleControl = usePseudoTxStore((p) => p.enableVehicleControl);
+  const rcDisableVehicleControl = usePseudoTxStore((p) => p.disableVehicleControl);
+  const handoverCheck = useHandoverCheck();
+  const rcFunctions = rcFunctionsFromParams();
+  const mavlinkConnected = connectionState.isConnected && connectionState.protocol === 'mavlink';
 
   const storedMapLayer = useEditModeStore((e) => e.mapLayer);
   const setStoredMapLayer = useEditModeStore((e) => e.setMapLayer);
@@ -687,6 +711,7 @@ export function TouchMissionOverlay({ standalonePreview = false }: TouchMissionO
   const startCollisionCheck = useCallback(async () => {
     setMarginPopoverOpen(false);
     setLanPopoverOpen(false);
+    setRcPopoverOpen(false);
 
     const currentItems = useMissionStore.getState().missionItems;
     const currentHome = useMissionStore.getState().homePosition;
@@ -1017,6 +1042,7 @@ export function TouchMissionOverlay({ standalonePreview = false }: TouchMissionO
               type="button"
               onClick={() => {
                 setLanPopoverOpen(false);
+                setRcPopoverOpen(false);
                 setMarginPopoverOpen((v) => !v);
               }}
               style={{ touchAction: 'manipulation' }}
@@ -1145,6 +1171,232 @@ export function TouchMissionOverlay({ standalonePreview = false }: TouchMissionO
                 type="button"
                 onClick={() => {
                   setMarginPopoverOpen(false);
+                  setLanPopoverOpen(false);
+                  setRcControlError(null);
+                  setRcPopoverOpen((v) => !v);
+                }}
+                style={{ touchAction: 'manipulation' }}
+                className={`h-10 px-3 rounded-full border backdrop-blur-md shadow-lg text-xs font-medium active:scale-95 transition flex items-center gap-1.5 ${
+                  rcVehicleControl
+                    ? 'bg-amber-950/90 border-amber-400/60 text-amber-200'
+                    : rcEnabled && rcConnected
+                    ? 'bg-emerald-950/90 border-emerald-400/50 text-emerald-200'
+                    : rcEnabled
+                    ? 'bg-slate-950/80 border-sky-400/40 text-sky-200 hover:bg-slate-900'
+                    : 'bg-slate-950/80 border-white/15 text-slate-300 hover:bg-slate-900'
+                }`}
+                aria-label={s.rcTitle}
+              >
+                <Gamepad2
+                  className={`w-4 h-4 ${
+                    rcVehicleControl
+                      ? 'text-amber-400'
+                      : rcEnabled && rcConnected
+                      ? 'text-emerald-400'
+                      : 'text-slate-400'
+                  }`}
+                />
+                <span className="hidden sm:inline">{s.rcButton}</span>
+              </button>
+
+              {rcPopoverOpen && (
+                <>
+                  <div className="fixed inset-0 z-40" onClick={() => setRcPopoverOpen(false)} />
+                  <div
+                    className="absolute right-0 top-12 z-50 w-[min(340px,calc(100vw-2rem))] max-h-[calc(100vh-5rem)] overflow-y-auto rounded-2xl bg-slate-950/95 border border-white/20 backdrop-blur-xl shadow-2xl p-4 flex flex-col gap-3 text-left"
+                    style={{ touchAction: 'pan-y' }}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="text-sm font-bold text-white flex items-center gap-1.5">
+                          <Gamepad2 className="w-4 h-4 text-sky-400 shrink-0" />
+                          <span className="truncate">{s.rcTitle}</span>
+                        </div>
+                        <p className="text-[11px] text-slate-400 mt-0.5 leading-snug">{s.rcSubtitle}</p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => (rcEnabled ? rcDisable() : rcEnable())}
+                        style={{ touchAction: 'manipulation' }}
+                        className={`shrink-0 h-8 px-3 rounded-full text-xs font-bold border active:scale-95 transition ${
+                          rcEnabled
+                            ? 'bg-emerald-500 border-emerald-300 text-slate-950'
+                            : 'bg-white/10 border-white/15 text-slate-300 hover:bg-white/20'
+                        }`}
+                      >
+                        {rcEnabled ? s.rcInputOn : s.rcInputOff}
+                      </button>
+                    </div>
+
+                    {rcEnabled && (
+                      <div
+                        className={`px-2.5 py-1.5 rounded-xl border text-[11px] truncate ${
+                          rcConnected
+                            ? 'bg-emerald-500/10 border-emerald-400/35 text-emerald-200'
+                            : 'bg-white/5 border-white/10 text-slate-300'
+                        }`}
+                      >
+                        {rcConnected ? s.rcConnected(rcDeviceName) : s.rcWaiting}
+                      </div>
+                    )}
+
+                    {/* Device Profile Selector */}
+                    <div className="flex flex-col gap-1.5">
+                      <span className="text-[11px] font-semibold text-slate-300">{s.rcDeviceLabel}</span>
+                      <div className="grid grid-cols-3 gap-1.5">
+                        {(
+                          [
+                            ['xbox', s.rcDeviceXbox],
+                            ['steamdeck', s.rcDeviceSteamDeck],
+                            ['custom', s.rcDeviceCustom],
+                          ] as Array<[ControllerDeviceProfile, string]>
+                        ).map(([profile, label]) => (
+                          <button
+                            key={profile}
+                            type="button"
+                            onClick={() => rcSetDeviceProfile(profile)}
+                            style={{ touchAction: 'manipulation' }}
+                            className={`h-9 px-2 rounded-xl border text-[11px] font-semibold truncate active:scale-95 transition ${
+                              rcDeviceProfile === profile
+                                ? 'bg-sky-500 border-sky-300 text-slate-950'
+                                : 'bg-white/5 border-white/10 text-slate-200 hover:bg-white/15'
+                            }`}
+                            title={label}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* DJI Stick Mode Switch (Mode 2 美國手 / Mode 1 日本手) */}
+                    <div className="flex flex-col gap-1.5">
+                      <span className="text-[11px] font-semibold text-slate-300">{s.rcStickModeLabel}</span>
+                      <div className="grid grid-cols-2 gap-1.5">
+                        {(
+                          [
+                            ['mode2', s.rcMode2],
+                            ['mode1', s.rcMode1],
+                          ] as Array<[StickMode, string]>
+                        ).map(([mode, label]) => (
+                          <button
+                            key={mode}
+                            type="button"
+                            onClick={() => rcSetStickMode(mode)}
+                            style={{ touchAction: 'manipulation' }}
+                            className={`h-9 px-2.5 rounded-xl border text-xs font-bold active:scale-95 transition ${
+                              rcStickMode === mode
+                                ? 'bg-emerald-500 border-emerald-300 text-slate-950'
+                                : 'bg-white/5 border-white/10 text-slate-200 hover:bg-white/15'
+                            }`}
+                          >
+                            {label}
+                          </button>
+                        ))}
+                      </div>
+                      <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-white/5 border border-white/10 p-2 text-[11px]">
+                        <div>
+                          <div className="text-[10px] text-slate-400">{s.rcLeftStick}</div>
+                          <div className="font-semibold text-white">
+                            {rcStickMode === 'mode1' ? s.rcMode1Left : s.rcMode2Left}
+                          </div>
+                        </div>
+                        <div>
+                          <div className="text-[10px] text-slate-400">{s.rcRightStick}</div>
+                          <div className="font-semibold text-white">
+                            {rcStickMode === 'mode1' ? s.rcMode1Right : s.rcMode2Right}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Live 4-channel mini PWM bars */}
+                    {rcEnabled && (
+                      <div className="grid grid-cols-2 gap-1.5">
+                        {(
+                          [
+                            [s.rcThrottle, rcChannels[rcFunctions.throttle - 1] ?? 1500],
+                            [s.rcYaw, rcChannels[rcFunctions.yaw - 1] ?? 1500],
+                            [s.rcPitch, rcChannels[rcFunctions.pitch - 1] ?? 1500],
+                            [s.rcRoll, rcChannels[rcFunctions.roll - 1] ?? 1500],
+                          ] as Array<[string, number]>
+                        ).map(([label, pwm]) => {
+                          const pct = Math.max(0, Math.min(100, ((pwm - 1000) / 1000) * 100));
+                          return (
+                            <div key={label} className="rounded-xl bg-white/5 border border-white/10 px-2 py-1.5">
+                              <div className="flex items-center justify-between text-[10px] text-slate-300 mb-1">
+                                <span>{label}</span>
+                                <span className="font-mono tabular-nums text-white">{pwm}</span>
+                              </div>
+                              <div className="h-1.5 rounded-full bg-white/10 overflow-hidden">
+                                <div className="h-full bg-sky-400" style={{ width: `${pct}%` }} />
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {/* Device-specific setup tip */}
+                    {rcDeviceProfile === 'xbox' && (
+                      <p className="text-[11px] text-slate-400 leading-relaxed">{s.rcHintXbox}</p>
+                    )}
+                    {rcDeviceProfile === 'steamdeck' && (
+                      <p className="text-[11px] text-slate-400 leading-relaxed">{s.rcHintSteamDeck}</p>
+                    )}
+
+                    {/* Vehicle RC Control handover CTA */}
+                    {mavlinkConnected && rcEnabled && rcConnected && (
+                      <div className="pt-2 border-t border-white/10 flex flex-col gap-1.5">
+                        {!rcVehicleControl && !handoverCheck.ok && handoverCheck.problems.length > 0 && (
+                          <div className="text-[11px] text-amber-300 leading-snug">
+                            {handoverCheck.problems[0]}
+                          </div>
+                        )}
+                        {rcControlError && (
+                          <div className="text-[11px] text-rose-300 leading-snug">{rcControlError}</div>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (rcVehicleControl) {
+                              rcDisableVehicleControl();
+                              setRcControlError(null);
+                              return;
+                            }
+                            if (!handoverCheck.ok) {
+                              setRcControlError(handoverCheck.problems.join(' · '));
+                              return;
+                            }
+                            const res = rcEnableVehicleControl();
+                            setRcControlError(res.ok ? null : (res.reason ?? null));
+                          }}
+                          style={{ touchAction: 'manipulation' }}
+                          className={`h-10 rounded-xl text-xs font-bold active:scale-95 transition ${
+                            rcVehicleControl
+                              ? 'bg-rose-500/25 border border-rose-400/50 text-rose-100'
+                              : 'bg-amber-400 hover:bg-amber-300 text-slate-950'
+                          }`}
+                        >
+                          {rcVehicleControl
+                            ? `${s.rcReleaseControl} · ${s.rcControllingFps(rcVehicleFps)}`
+                            : s.rcTakeControl}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+
+          {!standalonePreview && (
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => {
+                  setMarginPopoverOpen(false);
+                  setRcPopoverOpen(false);
                   setLanPopoverOpen((v) => !v);
                 }}
                 style={{ touchAction: 'manipulation' }}

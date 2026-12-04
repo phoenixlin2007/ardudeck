@@ -3,13 +3,17 @@ import {
   RC_CHANNEL_COUNT,
   RC_MID,
   applyExpo,
+  buildHandheldMapping,
   defaultChannelMap,
   defaultMapping,
+  detectHandheldDeviceProfile,
   detectMovedControl,
   devicesToChannels,
   looksLikeTransmitter,
+  resolveHandheldStickAxes,
   shapeAxis,
   toPwm,
+  virtualChannels,
   type ChannelMap,
 } from './pseudo-tx';
 
@@ -127,5 +131,86 @@ describe('device identification', () => {
 
   it('does not mistake a console pad for a transmitter', () => {
     expect(looksLikeTransmitter('Xbox Wireless Controller', 4)).toBe(false);
+  });
+
+  it('recognises Xbox / ROG Ally and Steam Deck / Steam Controller IDs', () => {
+    expect(detectHandheldDeviceProfile('Xbox 360 Controller (XInput STANDARD GAMEPAD)')).toBe('xbox');
+    expect(detectHandheldDeviceProfile('ASUS ROG Ally Gamepad')).toBe('xbox');
+    expect(detectHandheldDeviceProfile('Valve Software Steam Deck Controller')).toBe('steamdeck');
+    expect(detectHandheldDeviceProfile('RadioMaster TX16S')).toBeNull();
+  });
+});
+
+describe('DJI handheld presets (Mode 2 US & Mode 1 JP)', () => {
+  it('maps Mode 2 (US) on W3C standard Xbox/ROG Ally & Steam Deck matching DJI polarity', () => {
+    const map = buildHandheldMapping('xbox', 'mode2');
+    // Push Left Stick UP (-1) -> Throttle UP (2000us)
+    expect(devicesToChannels(dev([0, -1, 0, 0]), map).slice(0, 4)).toEqual([1500, 1500, 2000, 1500]);
+    // Pull Left Stick DOWN (+1) -> Throttle DOWN (1000us)
+    expect(devicesToChannels(dev([0, 1, 0, 0]), map).slice(0, 4)).toEqual([1500, 1500, 1000, 1500]);
+    // Left Stick LEFT (-1) / RIGHT (+1) -> Yaw 1000 / 2000
+    expect(devicesToChannels(dev([-1, 0, 0, 0]), map)[3]).toBe(1000);
+    expect(devicesToChannels(dev([1, 0, 0, 0]), map)[3]).toBe(2000);
+    // Right Stick UP (-1) -> Pitch forward (1000us), Right Stick RIGHT (+1) -> Roll right (2000us)
+    expect(devicesToChannels(dev([0, 0, 0, -1]), map)[1]).toBe(1000);
+    expect(devicesToChannels(dev([0, 0, 1, 0]), map)[0]).toBe(2000);
+  });
+
+  it('swaps throttle & pitch for Mode 1 (JP) while keeping roll & yaw', () => {
+    const map = buildHandheldMapping('steamdeck', 'mode1');
+    // Left Stick UP (-1) -> Pitch forward (1000us); Throttle (rightY=0) stays mid (1500us)
+    expect(devicesToChannels(dev([0, -1, 0, 0]), map).slice(0, 4)).toEqual([1500, 1000, 1500, 1500]);
+    // Right Stick UP (-1) -> Throttle UP (2000us)
+    expect(devicesToChannels(dev([0, 0, 0, -1]), map).slice(0, 4)).toEqual([1500, 1500, 2000, 1500]);
+    // Right Stick DOWN (+1) -> Throttle DOWN (1000us)
+    expect(devicesToChannels(dev([0, 0, 0, 1]), map).slice(0, 4)).toEqual([1500, 1500, 1000, 1500]);
+  });
+
+  it('handles Linux raw evdev right-stick axis offset (axes 3 & 4 when mappingMode is empty and >=6 axes)', () => {
+    expect(resolveHandheldStickAxes('steamdeck', { mappingMode: 'standard', axisCount: 4 })).toEqual({
+      leftX: 0,
+      leftY: 1,
+      rightX: 2,
+      rightY: 3,
+    });
+    expect(resolveHandheldStickAxes('steamdeck', { mappingMode: '', axisCount: 8 })).toEqual({
+      leftX: 0,
+      leftY: 1,
+      rightX: 3,
+      rightY: 4,
+    });
+
+    const rawMap = buildHandheldMapping('steamdeck', 'mode2', undefined, {
+      mappingMode: '',
+      axisCount: 8,
+    });
+    // Left trigger sits on axis 2 and must not move roll/pitch; right stick is axes 3 & 4
+    expect(devicesToChannels(dev([0, 0, 1, 1, -1, 0, 0, 0]), rawMap).slice(0, 4)).toEqual([
+      2000,
+      1000,
+      1500,
+      1500,
+    ]);
+  });
+
+  it('places handheld channels by non-default RCMAP (TAER) and preserves aux button switches', () => {
+    const existing = defaultMapping();
+    existing[4] = { ...defaultChannelMap(), source: { kind: 'button', index: 5 }, reverse: false };
+    const taer = { throttle: 1, roll: 2, pitch: 3, yaw: 4 };
+
+    const map = buildHandheldMapping('xbox', 'mode2', taer, undefined, existing);
+    expect(map[4]!.source).toEqual({ kind: 'button', index: 5 });
+    expect(map[5]!.source).toEqual({ kind: 'none' });
+    // Left Stick UP (-1) moves CH1 (throttle) to 2000us; Right Stick RIGHT (+1) moves CH2 (roll) to 2000us
+    const out = devicesToChannels(dev([0, -1, 1, 0]), map);
+    expect(out[0]).toBe(2000);
+    expect(out[1]).toBe(2000);
+    expect(out[2]).toBe(1500);
+    expect(out[3]).toBe(1500);
+  });
+
+  it('supports Mode 2 and Mode 1 in virtualChannels', () => {
+    expect(virtualChannels([0, -1, 1, 0], undefined, 'mode2').slice(0, 4)).toEqual([2000, 1500, 2000, 1500]);
+    expect(virtualChannels([0, -1, 1, -1], undefined, 'mode1').slice(0, 4)).toEqual([2000, 1000, 2000, 1500]);
   });
 });

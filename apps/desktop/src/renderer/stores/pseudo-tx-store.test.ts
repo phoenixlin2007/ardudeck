@@ -355,3 +355,69 @@ describe('joystick controls vehicle', () => {
     expect(claimRcOverride('sliders').ok).toBe(false);
   });
 });
+
+describe('handheld device profile and DJI stick mode persistence', () => {
+  const storageMap = new Map<string, string>();
+
+  beforeEach(() => {
+    storageMap.clear();
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => storageMap.get(k) ?? null,
+      setItem: (k: string, v: string) => void storageMap.set(k, v),
+    });
+    usePseudoTxStore.getState().disable();
+    usePseudoTxStore.getState().setDeviceProfile('custom');
+    usePseudoTxStore.getState().setStickMode('mode2');
+    usePseudoTxStore.getState().resetMapping();
+    setPads([]);
+  });
+
+  afterEach(() => {
+    usePseudoTxStore.getState().disable();
+    usePseudoTxStore.getState().setDeviceProfile('custom');
+    usePseudoTxStore.getState().setStickMode('mode2');
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it('switches mapping immediately when selecting Xbox/ROG Ally or Steam Deck and toggling Mode 2 / Mode 1', () => {
+    usePseudoTxStore.getState().setDeviceProfile('xbox');
+    expect(storageMap.get('ardudeck.pseudoTx.deviceProfile')).toBe('xbox');
+
+    // Mode 2: Left Stick UP (-1) raises throttle (CH3 -> 2000us)
+    setPads([pad([0, -1, 0, 0], [], 0, 'Xbox Wireless Controller')]);
+    usePseudoTxStore.getState().poll();
+    expect(usePseudoTxStore.getState().channels[2]).toBe(2000);
+    expect(usePseudoTxStore.getState().channels[1]).toBe(1500);
+
+    // Switch to Mode 1 (日本手): Left Stick UP (-1) pitches forward (CH2 -> 1000us); Right Stick UP (-1) raises throttle (CH3 -> 2000us)
+    usePseudoTxStore.getState().setStickMode('mode1');
+    expect(storageMap.get('ardudeck.pseudoTx.stickMode')).toBe('mode1');
+    setPads([pad([0, -1, 0, -1], [], 0, 'Xbox Wireless Controller')]);
+    usePseudoTxStore.getState().poll();
+    expect(usePseudoTxStore.getState().channels[1]).toBe(1000);
+    expect(usePseudoTxStore.getState().channels[2]).toBe(2000);
+  });
+
+  it('auto-aligns Steam Deck raw Linux evdev axes upon controller connection', () => {
+    usePseudoTxStore.getState().setDeviceProfile('steamdeck');
+    usePseudoTxStore.getState().setStickMode('mode2');
+
+    // Simulate Linux raw evdev (mapping: '', 8 axes): right stick on axes 3 & 4
+    const rawDeckPad = {
+      axes: [0, -1, 0, 1, -1, 0, 0, 0],
+      buttons: [],
+      index: 0,
+      id: 'Valve Software Steam Deck Controller',
+      mapping: '',
+    } as unknown as Gamepad;
+    setPads([rawDeckPad]);
+    usePseudoTxStore.getState().poll();
+
+    const ch = usePseudoTxStore.getState().channels;
+    expect(ch[0]).toBe(2000); // roll right -> axis 3 = +1
+    expect(ch[1]).toBe(1000); // pitch forward -> axis 4 = -1
+    expect(ch[2]).toBe(2000); // throttle up -> axis 1 = -1
+    expect(ch[3]).toBe(1500); // yaw center -> axis 0 = 0
+  });
+});

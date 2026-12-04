@@ -183,6 +183,120 @@ export interface RcFunctionMap {
 /** ArduPilot's RCMAP_* defaults. */
 export const DEFAULT_RC_FUNCTIONS: RcFunctionMap = { roll: 1, pitch: 2, throttle: 3, yaw: 4 };
 
+/** Supported handheld / controller device profiles. */
+export type ControllerDeviceProfile = 'custom' | 'xbox' | 'steamdeck';
+
+/** DJI-style RC stick mode: mode2 = US (美國手), mode1 = JP (日本手). */
+export type StickMode = 'mode2' | 'mode1';
+
+export interface HandheldRawHint {
+  /** Chromium Gamepad.mapping ('standard' or ''). */
+  mappingMode?: string;
+  /** Number of raw axes reported by the controller. */
+  axisCount?: number;
+}
+
+export interface HandheldStickAxes {
+  leftX: number;
+  leftY: number;
+  rightX: number;
+  rightY: number;
+}
+
+/** Heuristic: recognise whether a connected gamepad is a Steam Deck/Controller or Xbox/ROG Ally. */
+export function detectHandheldDeviceProfile(
+  id: string,
+): Exclude<ControllerDeviceProfile, 'custom'> | null {
+  const s = id.toLowerCase();
+  if (/steam|valve|neptune|deck/.test(s)) return 'steamdeck';
+  if (/xbox|xinput|x-box|microsoft|rog\s*ally|045e/.test(s)) return 'xbox';
+  return null;
+}
+
+/**
+ * Resolve left/right stick axis indices for Xbox/ROG Ally and Steam Deck/Steam Controller.
+ *
+ * W3C "standard" Gamepad mapping (Windows XInput on ROG Ally, Steam Input Gamepad mode on
+ * Steam Deck) always places sticks on [0, 1, 2, 3]. On Linux raw evdev (`mappingMode === ''`
+ * with >= 6 axes, such as raw `hid-steam` or `xpad`), axis 2 is the left trigger (ABS_Z),
+ * shifting the right stick to axes 3 and 4.
+ */
+export function resolveHandheldStickAxes(
+  _profile: Exclude<ControllerDeviceProfile, 'custom'>,
+  hint?: HandheldRawHint,
+): HandheldStickAxes {
+  const isRawLinuxEvdev = hint?.mappingMode === '' && (hint.axisCount ?? 0) >= 6;
+  if (isRawLinuxEvdev) {
+    return { leftX: 0, leftY: 1, rightX: 3, rightY: 4 };
+  }
+  return { leftX: 0, leftY: 1, rightX: 2, rightY: 3 };
+}
+
+/**
+ * Build a DJI-style RC channel mapping for Xbox/ROG Ally or Steam Deck/Steam Controller.
+ *
+ * - Mode 2 (美國手 / DJI default):
+ *     Left Stick  = Throttle (Up = Climb 2000us, Down = Descend 1000us) & Yaw (Left/Right)
+ *     Right Stick = Pitch (Up = Forward 1000us, Down = Back 2000us) & Roll (Left/Right)
+ * - Mode 1 (日本手):
+ *     Left Stick  = Pitch (Up = Forward 1000us, Down = Back 2000us) & Yaw (Left/Right)
+ *     Right Stick = Throttle (Up = Climb 2000us, Down = Descend 1000us) & Roll (Left/Right)
+ *
+ * Preserves any user-assigned button switches on auxiliary channels while leaving
+ * unmapped auxiliary axes unassigned so console pads do not hijack aux channels.
+ */
+export function buildHandheldMapping(
+  profile: Exclude<ControllerDeviceProfile, 'custom'>,
+  stickMode: StickMode,
+  fns: RcFunctionMap = DEFAULT_RC_FUNCTIONS,
+  hint?: HandheldRawHint,
+  existingMapping?: ChannelMap[],
+): ChannelMap[] {
+  const stickChannels = new Set([fns.roll, fns.pitch, fns.throttle, fns.yaw].map((c) => Math.round(c) - 1));
+  const out: ChannelMap[] = Array.from({ length: RC_CHANNEL_COUNT }, (_, i) => {
+    const prev = existingMapping?.[i];
+    if (prev && !stickChannels.has(i) && (prev.source.kind === 'button' || prev.source.kind === 'button3')) {
+      return { ...prev };
+    }
+    return defaultChannelMap();
+  });
+
+  const axes = resolveHandheldStickAxes(profile, hint);
+  const deadband = profile === 'steamdeck' ? 0.05 : 0.06;
+  const expo = 0.25;
+
+  const assign = (channel: number, axis: number, reverse: boolean) => {
+    const i = Math.round(channel) - 1;
+    if (i < 0 || i >= RC_CHANNEL_COUNT) return;
+    const prevSafeAt = existingMapping?.[i]?.safeAt;
+    out[i] = {
+      ...defaultChannelMap(),
+      source: { kind: 'axis', index: axis },
+      reverse,
+      deadband,
+      expo,
+      ...(prevSafeAt ? { safeAt: prevSafeAt } : {}),
+    };
+  };
+
+  // Horizontal axes are shared across Mode 2 (美國手) and Mode 1 (日本手).
+  assign(fns.yaw, axes.leftX, false);
+  assign(fns.roll, axes.rightX, false);
+
+  // Gamepad Y axes are negative-up / positive-down:
+  // - Throttle needs reverse=true so pushing stick UP raises PWM toward 2000us (climb).
+  // - Pitch uses reverse=false so pushing stick UP lowers PWM toward 1000us (ArduPilot forward).
+  if (stickMode === 'mode1') {
+    assign(fns.pitch, axes.leftY, false);
+    assign(fns.throttle, axes.rightY, true);
+  } else {
+    assign(fns.throttle, axes.leftY, true);
+    assign(fns.pitch, axes.rightY, false);
+  }
+
+  return out;
+}
+
 /**
  * Channels for the on-screen sticks, placed by the vehicle's own RCMAP_*.
  *
@@ -194,7 +308,11 @@ export const DEFAULT_RC_FUNCTIONS: RcFunctionMap = { roll: 1, pitch: 2, throttle
  *
  * `axes` is gamepad convention [leftX, leftY, rightX, rightY], y positive down.
  */
-export function virtualChannels(axes: number[], fns: RcFunctionMap = DEFAULT_RC_FUNCTIONS): number[] {
+export function virtualChannels(
+  axes: number[],
+  fns: RcFunctionMap = DEFAULT_RC_FUNCTIONS,
+  stickMode: StickMode = 'mode2',
+): number[] {
   const out = new Array<number>(RC_CHANNEL_COUNT).fill(RC_MID);
   const [leftX = 0, leftY = 0, rightX = 0, rightY = 0] = axes;
 
@@ -203,38 +321,30 @@ export function virtualChannels(axes: number[], fns: RcFunctionMap = DEFAULT_RC_
     if (i >= 0 && i < RC_CHANNEL_COUNT) out[i] = Math.round(pwm);
   };
   const bipolar = (v: number) => RC_MID + Math.min(1, Math.max(-1, v)) * (RC_MAX - RC_MID);
+  const throttlePwm = (y: number) =>
+    RC_MIN + ((1 - Math.min(1, Math.max(-1, y))) / 2) * (RC_MAX - RC_MIN);
 
   put(fns.roll, bipolar(rightX));
-  put(fns.pitch, bipolar(rightY));
   put(fns.yaw, bipolar(leftX));
-  // Throttle is unipolar and the pad's up is negative, so stick-up is full.
-  put(fns.throttle, RC_MIN + ((1 - Math.min(1, Math.max(-1, leftY))) / 2) * (RC_MAX - RC_MIN));
+  if (stickMode === 'mode1') {
+    put(fns.pitch, bipolar(leftY));
+    put(fns.throttle, throttlePwm(rightY));
+  } else {
+    put(fns.pitch, bipolar(rightY));
+    put(fns.throttle, throttlePwm(leftY));
+  }
   return out;
 }
 
 /**
  * A fresh pad mapping placed by the vehicle's own RCMAP_*, rather than
  * channel-n-to-axis-n.
- *
- * A console pad's axis order is a known convention (left stick throttle/yaw,
- * right stick pitch/roll), and the flight controller already publishes which
- * channel it reads each function from. Between the two there is nothing for
- * the pilot to teach for the four primaries. Identity mapping only happens to
- * work when RCMAP is at its defaults, and silently swaps controls when it is
- * not. Switches above channel 4 stay on the old axis-order assumption because
- * nothing publishes where a handset puts them.
  */
-export function mappingFromRcFunctions(fns: RcFunctionMap = DEFAULT_RC_FUNCTIONS): ChannelMap[] {
-  const out = defaultMapping();
-  const assign = (channel: number, axis: number) => {
-    const i = Math.round(channel) - 1;
-    if (i < 0 || i >= RC_CHANNEL_COUNT) return;
-    out[i] = { ...defaultChannelMap(), deadband: 0.02, source: { kind: 'axis', index: axis } };
-  };
-  // Gamepad convention: 0 leftX, 1 leftY, 2 rightX, 3 rightY.
-  assign(fns.yaw, 0);
-  assign(fns.throttle, 1);
-  assign(fns.roll, 2);
-  assign(fns.pitch, 3);
-  return out;
+export function mappingFromRcFunctions(
+  fns: RcFunctionMap = DEFAULT_RC_FUNCTIONS,
+  stickMode: StickMode = 'mode2',
+  profile: Exclude<ControllerDeviceProfile, 'custom'> = 'xbox',
+  hint?: HandheldRawHint,
+): ChannelMap[] {
+  return buildHandheldMapping(profile, stickMode, fns, hint);
 }

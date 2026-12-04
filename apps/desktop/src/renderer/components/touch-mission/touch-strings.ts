@@ -106,6 +106,35 @@ export interface TouchMissionStrings {
   checkPassSummary: (minClearanceM: number, marginM: number, hasBuildings: boolean) => string;
   checkRecheck: string;
   checkDismiss: string;
+  rcButton: string;
+  rcTitle: string;
+  rcSubtitle: string;
+  rcInputOn: string;
+  rcInputOff: string;
+  rcConnected: (name: string) => string;
+  rcWaiting: string;
+  rcDeviceLabel: string;
+  rcDeviceCustom: string;
+  rcDeviceXbox: string;
+  rcDeviceSteamDeck: string;
+  rcStickModeLabel: string;
+  rcMode2: string;
+  rcMode1: string;
+  rcLeftStick: string;
+  rcRightStick: string;
+  rcMode2Left: string;
+  rcMode2Right: string;
+  rcMode1Left: string;
+  rcMode1Right: string;
+  rcTakeControl: string;
+  rcReleaseControl: string;
+  rcControllingFps: (fps: number) => string;
+  rcHintXbox: string;
+  rcHintSteamDeck: string;
+  rcRoll: string;
+  rcPitch: string;
+  rcThrottle: string;
+  rcYaw: string;
 }
 
 const ZH_TW: TouchMissionStrings = {
@@ -229,6 +258,35 @@ const ZH_TW: TouchMissionStrings = {
     `最低淨空 +${Math.round(minClearanceM)}m（安全邊界 ${marginM}m）· ${hasBuildings ? '已檢查 3D 地形與建物' : '已檢查 3D 地形'}`, // i18n-exempt
   checkRecheck: '重新檢查', // i18n-exempt
   checkDismiss: '關閉', // i18n-exempt
+  rcButton: 'RC', // i18n-exempt
+  rcTitle: '掌機遙控器設定 (DJI 風格)', // i18n-exempt
+  rcSubtitle: '搖桿專用於飛行控制，觸控螢幕與觸控板負責 GCS 導航。', // i18n-exempt
+  rcInputOn: '已開啟', // i18n-exempt
+  rcInputOff: '已關閉', // i18n-exempt
+  rcConnected: (name) => `已偵測：${name}`, // i18n-exempt
+  rcWaiting: '請撥動任一搖桿或按鍵喚醒控制器…', // i18n-exempt
+  rcDeviceLabel: '掌機 / 控制器設備', // i18n-exempt
+  rcDeviceCustom: '自訂 / 遙控器', // i18n-exempt
+  rcDeviceXbox: 'Xbox / ROG Ally', // i18n-exempt
+  rcDeviceSteamDeck: 'Steam Deck / Controller', // i18n-exempt
+  rcStickModeLabel: '遙控模式', // i18n-exempt
+  rcMode2: '美國手 (Mode 2)', // i18n-exempt
+  rcMode1: '日本手 (Mode 1)', // i18n-exempt
+  rcLeftStick: '左搖桿', // i18n-exempt
+  rcRightStick: '右搖桿', // i18n-exempt
+  rcMode2Left: '油門 ↑↓ · 偏航 ←→', // i18n-exempt
+  rcMode2Right: '俯仰 ↑↓ · 橫滾 ←→', // i18n-exempt
+  rcMode1Left: '俯仰 ↑↓ · 偏航 ←→', // i18n-exempt
+  rcMode1Right: '油門 ↑↓ · 橫滾 ←→', // i18n-exempt
+  rcTakeControl: '接管飛控搖桿', // i18n-exempt
+  rcReleaseControl: '釋放回接收機', // i18n-exempt
+  rcControllingFps: (fps) => `RC 控制中 (${fps} Hz)`, // i18n-exempt
+  rcHintXbox: 'ROG Ally：請透過 Armoury Crate 切換為「手把模式 (Gamepad)」。', // i18n-exempt
+  rcHintSteamDeck: 'Steam Deck 桌面模式：長按右上 ≡ 鍵 2–3 秒切換至 Gamepad 模式；Game Mode 請套用 Gamepad with Mouse Trackpad。', // i18n-exempt
+  rcRoll: '橫滾', // i18n-exempt
+  rcPitch: '俯仰', // i18n-exempt
+  rcThrottle: '油門', // i18n-exempt
+  rcYaw: '偏航', // i18n-exempt
 };
 
 const ZH_CN: TouchMissionStrings = {
@@ -345,6 +403,35 @@ const ZH_CN: TouchMissionStrings = {
     `最低净空 +${Math.round(minClearanceM)}m（安全边界 ${marginM}m）· ${hasBuildings ? '已检查 3D 地形与建筑' : '已检查 3D 地形'}`, // i18n-exempt
   checkRecheck: '重新检查', // i18n-exempt
   checkDismiss: '关闭', // i18n-exempt
+  rcButton: 'RC', // i18n-exempt
+  rcTitle: '掌机遥控器设置 (DJI 风格)', // i18n-exempt
+  rcSubtitle: '摇杆专用于飞行控制，触控屏幕与触控板负责 GCS 导航。', // i18n-exempt
+  rcInputOn: '已开启', // i18n-exempt
+  rcInputOff: '已关闭', // i18n-exempt
+  rcConnected: (name) => `已检测：${name}`, // i18n-exempt
+  rcWaiting: '请拨动任一摇杆或按键唤醒控制器…', // i18n-exempt
+  rcDeviceLabel: '掌机 / 控制器设备', // i18n-exempt
+  rcDeviceCustom: '自定义 / 遥控器', // i18n-exempt
+  rcDeviceXbox: 'Xbox / ROG Ally', // i18n-exempt
+  rcDeviceSteamDeck: 'Steam Deck / Controller', // i18n-exempt
+  rcStickModeLabel: '遥控模式', // i18n-exempt
+  rcMode2: '美国手 (Mode 2)', // i18n-exempt
+  rcMode1: '日本手 (Mode 1)', // i18n-exempt
+  rcLeftStick: '左摇杆', // i18n-exempt
+  rcRightStick: '右摇杆', // i18n-exempt
+  rcMode2Left: '油门 ↑↓ · 偏航 ←→', // i18n-exempt
+  rcMode2Right: '俯仰 ↑↓ · 横滚 ←→', // i18n-exempt
+  rcMode1Left: '俯仰 ↑↓ · 偏航 ←→', // i18n-exempt
+  rcMode1Right: '油门 ↑↓ · 横滚 ←→', // i18n-exempt
+  rcTakeControl: '接管飞控摇杆', // i18n-exempt
+  rcReleaseControl: '释放回接收机', // i18n-exempt
+  rcControllingFps: (fps) => `RC 控制中 (${fps} Hz)`, // i18n-exempt
+  rcHintXbox: 'ROG Ally：请通过 Armoury Crate 切换为「手柄模式 (Gamepad)」。', // i18n-exempt
+  rcHintSteamDeck: 'Steam Deck 桌面模式：长按右上 ≡ 键 2–3 秒切换至 Gamepad 模式；Game Mode 请应用 Gamepad with Mouse Trackpad。', // i18n-exempt
+  rcRoll: '横滚', // i18n-exempt
+  rcPitch: '俯仰', // i18n-exempt
+  rcThrottle: '油门', // i18n-exempt
+  rcYaw: '偏航', // i18n-exempt
 };
 
 const EN: TouchMissionStrings = {
@@ -468,6 +555,35 @@ const EN: TouchMissionStrings = {
     `Min clearance +${Math.round(minClearanceM)}m (margin ${marginM}m) · ${hasBuildings ? '3D terrain + buildings' : '3D terrain'}`, // i18n-exempt
   checkRecheck: 'Check Again', // i18n-exempt
   checkDismiss: 'Dismiss', // i18n-exempt
+  rcButton: 'RC', // i18n-exempt
+  rcTitle: 'Handheld RC Sticks (DJI Style)', // i18n-exempt
+  rcSubtitle: 'Joysticks are dedicated to flight control; touchscreen handles GCS.', // i18n-exempt
+  rcInputOn: 'ON', // i18n-exempt
+  rcInputOff: 'OFF', // i18n-exempt
+  rcConnected: (name) => `Detected: ${name}`, // i18n-exempt
+  rcWaiting: 'Move a stick or press any button to wake controller…', // i18n-exempt
+  rcDeviceLabel: 'Device Profile', // i18n-exempt
+  rcDeviceCustom: 'Custom / Radio', // i18n-exempt
+  rcDeviceXbox: 'Xbox / ROG Ally', // i18n-exempt
+  rcDeviceSteamDeck: 'Steam Deck / Controller', // i18n-exempt
+  rcStickModeLabel: 'Stick Mode', // i18n-exempt
+  rcMode2: 'Mode 2 (US)', // i18n-exempt
+  rcMode1: 'Mode 1 (JP)', // i18n-exempt
+  rcLeftStick: 'Left Stick', // i18n-exempt
+  rcRightStick: 'Right Stick', // i18n-exempt
+  rcMode2Left: 'Throttle ↑↓ · Yaw ←→', // i18n-exempt
+  rcMode2Right: 'Pitch ↑↓ · Roll ←→', // i18n-exempt
+  rcMode1Left: 'Pitch ↑↓ · Yaw ←→', // i18n-exempt
+  rcMode1Right: 'Throttle ↑↓ · Roll ←→', // i18n-exempt
+  rcTakeControl: 'Take RC Control', // i18n-exempt
+  rcReleaseControl: 'Release to Receiver', // i18n-exempt
+  rcControllingFps: (fps) => `RC Live (${fps} Hz)`, // i18n-exempt
+  rcHintXbox: 'ROG Ally: switch Armoury Crate Control Mode to Gamepad.', // i18n-exempt
+  rcHintSteamDeck: 'Steam Deck Desktop: hold ≡ for 2-3s for Gamepad mode; Game Mode: use Gamepad with Mouse Trackpad.', // i18n-exempt
+  rcRoll: 'Roll', // i18n-exempt
+  rcPitch: 'Pitch', // i18n-exempt
+  rcThrottle: 'Thr', // i18n-exempt
+  rcYaw: 'Yaw', // i18n-exempt
 };
 
 export function useTouchStrings(): TouchMissionStrings {

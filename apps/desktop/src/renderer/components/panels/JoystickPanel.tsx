@@ -19,7 +19,7 @@ import { useConnectionStore } from '../../stores/connection-store';
 import { useTelemetryStore } from '../../stores/telemetry-store';
 import { channelPwm, SAFE_AT_OPTIONS, type ChannelVerdict, type SafeAt } from '../../utils/joystick-safety';
 import { useHandoverCheck } from '../../hooks/useHandoverCheck';
-import type { ChannelSource } from '../../utils/pseudo-tx';
+import type { ChannelSource, ControllerDeviceProfile, StickMode } from '../../utils/pseudo-tx';
 import { VirtualSticks } from './VirtualSticks';
 
 const ROLE_KEYS = { roll: 'common:roll', pitch: 'common:pitch', throttle: 'common:throttle', yaw: 'common:yaw' } as const;
@@ -146,6 +146,10 @@ export function JoystickPanel(): JSX.Element {
   const setVirtualAxes = usePseudoTxStore((s) => s.setVirtualAxes);
   const usingVirtual = usePseudoTxStore((s) => s.virtualAxes !== null);
   const deviceName = usePseudoTxStore((s) => s.deviceName);
+  const deviceProfile = usePseudoTxStore((s) => s.deviceProfile);
+  const stickMode = usePseudoTxStore((s) => s.stickMode);
+  const setDeviceProfile = usePseudoTxStore((s) => s.setDeviceProfile);
+  const setStickMode = usePseudoTxStore((s) => s.setStickMode);
   const mappingMode = usePseudoTxStore((s) => s.mappingMode);
   const raw = usePseudoTxStore((s) => s.raw);
   const enable = usePseudoTxStore((s) => s.enable);
@@ -212,12 +216,100 @@ export function JoystickPanel(): JSX.Element {
             {enabled ? t('common:on') : t('common:off')}
           </button>
         </div>
-        {enabled && connected && mappingMode === 'standard' && (
+        {enabled && connected && mappingMode === 'standard' && deviceProfile === 'custom' && (
           <div className="mt-2 flex items-start gap-2 rounded-lg bg-amber-500/10 p-2 text-[11px] text-amber-300">
             <AlertTriangle className="mt-0.5 w-3.5 h-3.5 shrink-0" />
             <span>
               {t('panels:joystickPanel.standardLayoutWarning')}
             </span>
+          </div>
+        )}
+      </div>
+
+      {/* Handheld Device & DJI Stick Mode Preset */}
+      <div className="rounded-xl border border-subtle bg-surface p-3 space-y-2.5">
+        <div className="text-xs font-medium text-content">{t('panels:joystickPanel.presetTitle')}</div>
+
+        <div className="space-y-1">
+          <div className="text-[11px] text-content-tertiary">{t('panels:joystickPanel.deviceLabel')}</div>
+          <div className="grid grid-cols-3 gap-1.5">
+            {(
+              [
+                ['custom', t('panels:joystickPanel.deviceCustom')],
+                ['xbox', t('panels:joystickPanel.deviceXbox')],
+                ['steamdeck', t('panels:joystickPanel.deviceSteamDeck')],
+              ] as Array<[ControllerDeviceProfile, string]>
+            ).map(([profile, label]) => (
+              <button
+                key={profile}
+                type="button"
+                onClick={() => setDeviceProfile(profile)}
+                className={`rounded-lg border px-2 py-1.5 text-[11px] font-medium transition-colors truncate ${
+                  deviceProfile === profile
+                    ? 'border-blue-500/60 bg-blue-500/20 text-blue-300'
+                    : 'border-subtle bg-surface-raised text-content-secondary hover:text-content'
+                }`}
+                title={label}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="space-y-1">
+          <div className="text-[11px] text-content-tertiary">{t('panels:joystickPanel.stickModeLabel')}</div>
+          <div className="grid grid-cols-2 gap-1.5">
+            {(
+              [
+                ['mode2', t('panels:joystickPanel.mode2')],
+                ['mode1', t('panels:joystickPanel.mode1')],
+              ] as Array<[StickMode, string]>
+            ).map(([mode, label]) => (
+              <button
+                key={mode}
+                type="button"
+                onClick={() => setStickMode(mode)}
+                className={`rounded-lg border px-2.5 py-1.5 text-[11px] font-medium transition-colors ${
+                  stickMode === mode
+                    ? 'border-emerald-500/60 bg-emerald-500/20 text-emerald-300'
+                    : 'border-subtle bg-surface-raised text-content-secondary hover:text-content'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 gap-1.5 rounded-lg bg-surface-raised px-2.5 py-2 text-[11px]">
+          <div>
+            <div className="text-[10px] text-content-tertiary">{t('panels:joystickPanel.leftStick')}</div>
+            <div className="font-medium text-content">
+              {stickMode === 'mode1' ? t('panels:joystickPanel.mode1Left') : t('panels:joystickPanel.mode2Left')}
+            </div>
+          </div>
+          <div>
+            <div className="text-[10px] text-content-tertiary">{t('panels:joystickPanel.rightStick')}</div>
+            <div className="font-medium text-content">
+              {stickMode === 'mode1' ? t('panels:joystickPanel.mode1Right') : t('panels:joystickPanel.mode2Right')}
+            </div>
+          </div>
+        </div>
+
+        {deviceProfile !== 'custom' && (
+          <div className="text-[11px] text-emerald-300/90">
+            {t('panels:joystickPanel.presetAppliedHint')}
+          </div>
+        )}
+        {deviceProfile === 'xbox' && (
+          <div className="text-[11px] text-content-secondary">
+            {t('panels:joystickPanel.xboxSetupHint')}
+          </div>
+        )}
+        {deviceProfile === 'steamdeck' && (
+          <div className="text-[11px] text-content-secondary">
+            {t('panels:joystickPanel.steamDeckSetupHint')}
           </div>
         )}
       </div>

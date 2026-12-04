@@ -24,8 +24,12 @@ import {
   RC_MID,
   type ChannelMap,
   type ChannelSource,
+  type ControllerDeviceProfile,
   type RawDevice,
+  type StickMode,
+  buildHandheldMapping,
   defaultMapping,
+  detectHandheldDeviceProfile,
   detectMovedControl,
   devicesToChannels,
   looksLikeTransmitter,
@@ -77,6 +81,44 @@ export function rcFunctionsFromParams(): RcFunctionMap {
  */
 const ENABLED_KEY = 'ardudeck.pseudoTx.enabled';
 const MAPPING_KEY = 'ardudeck.pseudoTx.mapping';
+const DEVICE_PROFILE_KEY = 'ardudeck.pseudoTx.deviceProfile';
+const STICK_MODE_KEY = 'ardudeck.pseudoTx.stickMode';
+
+function readStoredDeviceProfile(): ControllerDeviceProfile {
+  try {
+    const raw = localStorage.getItem(DEVICE_PROFILE_KEY);
+    if (raw === 'xbox' || raw === 'steamdeck' || raw === 'custom') return raw;
+    return 'custom';
+  } catch {
+    return 'custom';
+  }
+}
+
+function writeStoredDeviceProfile(profile: ControllerDeviceProfile): void {
+  try {
+    localStorage.setItem(DEVICE_PROFILE_KEY, profile);
+  } catch {
+    // Private mode / storage disabled
+  }
+}
+
+function readStoredStickMode(): StickMode {
+  try {
+    const raw = localStorage.getItem(STICK_MODE_KEY);
+    if (raw === 'mode1' || raw === 'mode2') return raw;
+    return 'mode2';
+  } catch {
+    return 'mode2';
+  }
+}
+
+function writeStoredStickMode(mode: StickMode): void {
+  try {
+    localStorage.setItem(STICK_MODE_KEY, mode);
+  } catch {
+    // Private mode / storage disabled
+  }
+}
 
 function readEnabledFlag(): boolean {
   try {
@@ -148,6 +190,8 @@ interface PseudoTxState {
   connected: boolean;
   deviceName: string;
   deviceIndex: number | null;
+  deviceProfile: ControllerDeviceProfile;
+  stickMode: StickMode;
   /** Looks like a handset rather than a console pad. Advisory only. */
   isTransmitter: boolean;
   /**
@@ -196,6 +240,8 @@ interface PseudoTxState {
   setSource: (channel: number, source: ChannelSource) => void;
   updateMap: (channel: number, patch: Partial<ChannelMap>) => void;
   resetMapping: () => void;
+  setDeviceProfile: (profile: ControllerDeviceProfile) => void;
+  setStickMode: (mode: StickMode) => void;
 }
 
 export const usePseudoTxStore = create<PseudoTxState>((set, get) => ({
@@ -203,6 +249,8 @@ export const usePseudoTxStore = create<PseudoTxState>((set, get) => ({
   connected: false,
   deviceName: '',
   deviceIndex: null,
+  deviceProfile: readStoredDeviceProfile(),
+  stickMode: readStoredStickMode(),
   isTransmitter: false,
   mappingMode: '',
   channels: Array(RC_CHANNEL_COUNT).fill(RC_MID),
@@ -305,6 +353,8 @@ export const usePseudoTxStore = create<PseudoTxState>((set, get) => ({
 
     if (!get().connected || get().deviceIndex !== index) {
       const isTx = looksLikeTransmitter(id, dev.axes.length);
+      const hint = { mappingMode: mapping, axisCount: dev.axes.length };
+      const { deviceProfile, stickMode } = get();
       set({
         connected: true,
         deviceName: id,
@@ -312,11 +362,21 @@ export const usePseudoTxStore = create<PseudoTxState>((set, get) => ({
         mappingMode: mapping,
         isTransmitter: isTx,
       });
-      // Nothing taught yet and a console pad in hand: the vehicle already says
-      // which channel each stick belongs on, so there is nothing to ask for.
-      // A handset is left alone because it streams channels in order.
-      if (!isTx && !virtualAxes && readStoredMapping() === null) {
-        set({ mapping: mappingFromRcFunctions(rcFunctionsFromParams()) });
+      if (deviceProfile !== 'custom' && !virtualAxes) {
+        const nextMap = buildHandheldMapping(
+          deviceProfile,
+          stickMode,
+          rcFunctionsFromParams(),
+          hint,
+          get().mapping,
+        );
+        set({ mapping: nextMap });
+        writeStoredMapping(nextMap);
+      } else if (!isTx && !virtualAxes && readStoredMapping() === null) {
+        const detected = detectHandheldDeviceProfile(id) ?? 'xbox';
+        set({
+          mapping: mappingFromRcFunctions(rcFunctionsFromParams(), stickMode, detected, hint),
+        });
       }
     }
 
@@ -332,7 +392,7 @@ export const usePseudoTxStore = create<PseudoTxState>((set, get) => ({
     // Read the mapping AFTER any learn above, not from the snapshot taken at entry: a channel
     // taught this tick must respond on this tick, not on the next one.
     const ch = virtualAxes
-      ? virtualChannels(virtualAxes, rcFunctionsFromParams())
+      ? virtualChannels(virtualAxes, rcFunctionsFromParams(), get().stickMode)
       : devicesToChannels(dev, get().mapping);
     set({ raw: dev, channels: ch });
 
@@ -429,15 +489,52 @@ export const usePseudoTxStore = create<PseudoTxState>((set, get) => ({
   },
 
   resetMapping: () => {
-    // A handset streams its channels in order, so identity is right for it. A
-    // console pad uses the stick convention, so place it by the vehicle's
-    // RCMAP. With nothing plugged in yet we cannot tell, so keep identity and
-    // let the connect path place a pad when one shows up.
-    const mapping = get().connected && !get().isTransmitter
-      ? mappingFromRcFunctions(rcFunctionsFromParams())
-      : defaultMapping();
+    const { deviceProfile, stickMode, mappingMode, raw, connected, isTransmitter } = get();
+    const hint = { mappingMode, axisCount: raw.axes.length };
+    const mapping =
+      deviceProfile !== 'custom'
+        ? buildHandheldMapping(deviceProfile, stickMode, rcFunctionsFromParams(), hint)
+        : connected && !isTransmitter
+          ? mappingFromRcFunctions(rcFunctionsFromParams(), stickMode, 'xbox', hint)
+          : defaultMapping();
     set({ mapping });
     writeStoredMapping(mapping);
+  },
+
+  setDeviceProfile: (deviceProfile) => {
+    writeStoredDeviceProfile(deviceProfile);
+    if (deviceProfile === 'custom') {
+      set({ deviceProfile });
+      return;
+    }
+    const { stickMode, mappingMode, raw, mapping } = get();
+    const nextMap = buildHandheldMapping(
+      deviceProfile,
+      stickMode,
+      rcFunctionsFromParams(),
+      { mappingMode, axisCount: raw.axes.length },
+      mapping,
+    );
+    set({ deviceProfile, mapping: nextMap });
+    writeStoredMapping(nextMap);
+  },
+
+  setStickMode: (stickMode) => {
+    writeStoredStickMode(stickMode);
+    const { deviceProfile, mappingMode, raw, mapping } = get();
+    if (deviceProfile === 'custom') {
+      set({ stickMode });
+      return;
+    }
+    const nextMap = buildHandheldMapping(
+      deviceProfile,
+      stickMode,
+      rcFunctionsFromParams(),
+      { mappingMode, axisCount: raw.axes.length },
+      mapping,
+    );
+    set({ stickMode, mapping: nextMap });
+    writeStoredMapping(nextMap);
   },
 }));
 
@@ -471,6 +568,14 @@ export function initPseudoTx(): void {
     if (e.key === MAPPING_KEY) {
       const stored = readStoredMapping();
       if (stored) usePseudoTxStore.setState({ mapping: stored });
+      return;
+    }
+    if (e.key === DEVICE_PROFILE_KEY) {
+      usePseudoTxStore.setState({ deviceProfile: readStoredDeviceProfile() });
+      return;
+    }
+    if (e.key === STICK_MODE_KEY) {
+      usePseudoTxStore.setState({ stickMode: readStoredStickMode() });
       return;
     }
     if (e.key !== ENABLED_KEY) return;

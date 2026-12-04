@@ -168,7 +168,24 @@
       "radio": "Abgleich mit deiner Fernsteuerung: der Joystick muss treffen, was sie gerade sendet, damit die Übernahme nichts bewegt.",
       "rules": "Nach den Einstellungen des Fluggeräts: Stickkanäle aus RCMAP, Mitten aus den Kanal-Trims und Gas bei null Schub.",
       "defaults": "Parameter noch nicht geladen: Kanäle 1 bis 4 und Gas unten angenommen."
-    }
+    },
+    "presetTitle": "Controller & Stick-Modus",
+    "deviceLabel": "Gerät",
+    "deviceCustom": "Benutzerdef. / Sender",
+    "deviceXbox": "Xbox / ROG Ally",
+    "deviceSteamDeck": "Steam Deck / Steam Controller",
+    "stickModeLabel": "Steuermodus",
+    "mode2": "Mode 2 (US)",
+    "mode1": "Mode 1 (JP)",
+    "leftStick": "Linker Stick",
+    "rightStick": "Rechter Stick",
+    "mode2Left": "Gas ↑↓ · Gier ←→",
+    "mode2Right": "Nick ↑↓ · Roll ←→",
+    "mode1Left": "Nick ↑↓ · Gier ←→",
+    "mode1Right": "Gas ↑↓ · Roll ←→",
+    "presetAppliedHint": "DJI-ähnliche Stick-Zuordnung automatisch angewendet (Totzone & Expo für Handheld-Sticks).",
+    "xboxSetupHint": "ROG Ally: In Armoury Crate auf Gamepad-Modus umschalten.",
+    "steamDeckSetupHint": "Steam Deck Desktop-Modus: ≡ (Menü) 2–3s halten für Gamepad-Set; Game-Modus: Gamepad mit Maus-Trackpad nutzen."
   },
   "mapPanel": {
     "attitude": "Fluglage",

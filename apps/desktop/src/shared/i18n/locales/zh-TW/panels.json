@@ -168,7 +168,24 @@
       "radio": "符合你的遙控器:搖桿必須符合它目前送出的內容,因此接管時不會有任何移動。",
       "rules": "使用載具的設定:搖桿通道取自 RCMAP,中心取自通道微調,油門在零推力處。",
       "defaults": "載具參數尚未載入:假設為通道 1 到 4,且油門在最低。"
-    }
+    },
+    "presetTitle": "設備與搖桿模式 (DJI 風格)",
+    "deviceLabel": "控制器設備",
+    "deviceCustom": "自訂 / 遙控器",
+    "deviceXbox": "Xbox / ROG Ally",
+    "deviceSteamDeck": "Steam Deck / Steam Controller",
+    "stickModeLabel": "操控手勢",
+    "mode2": "美國手 (Mode 2)",
+    "mode1": "日本手 (Mode 1)",
+    "leftStick": "左搖桿",
+    "rightStick": "右搖桿",
+    "mode2Left": "油門 ↑↓ · 偏航 ←→",
+    "mode2Right": "俯仰 ↑↓ · 橫滾 ←→",
+    "mode1Left": "俯仰 ↑↓ · 偏航 ←→",
+    "mode1Right": "油門 ↑↓ · 橫滾 ←→",
+    "presetAppliedHint": "已自動套用 DJI 風格搖桿對應（含掌機短搖桿死區與曲線最佳化）。",
+    "xboxSetupHint": "ROG Ally 請透過 Armoury Crate 切換為「手把模式 (Gamepad)」。",
+    "steamDeckSetupHint": "Steam Deck 桌面模式請長按右上 ≡ 鍵 2–3 秒切換至 Gamepad 模式；Game Mode 請套用「Gamepad with Mouse Trackpad」範本。"
   },
   "mapPanel": {
     "attitude": "姿態",

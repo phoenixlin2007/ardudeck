@@ -168,7 +168,24 @@
       "radio": "Відповідно до вашого пульта: джойстик має збігатися з тим, що пульт надсилає зараз, тож перехоплення нічого не зрушить.",
       "rules": "За налаштуваннями апарата: канали стіків з RCMAP, центри з тримерів каналів, газ - на нульовій тязі.",
       "defaults": "Параметри апарата ще не завантажено: припускаються канали 1-4 і газ унизу."
-    }
+    },
+    "presetTitle": "Контролер і режим стіків",
+    "deviceLabel": "Пристрій",
+    "deviceCustom": "Власний / Пульт",
+    "deviceXbox": "Xbox / ROG Ally",
+    "deviceSteamDeck": "Steam Deck / Steam Controller",
+    "stickModeLabel": "Режим стіків",
+    "mode2": "Mode 2 (США)",
+    "mode1": "Mode 1 (Японія)",
+    "leftStick": "Лівий стік",
+    "rightStick": "Правий стік",
+    "mode2Left": "Газ ↑↓ · Рискання ←→",
+    "mode2Right": "Тангаж ↑↓ · Крен ←→",
+    "mode1Left": "Тангаж ↑↓ · Рискання ←→",
+    "mode1Right": "Газ ↑↓ · Крен ←→",
+    "presetAppliedHint": "Автоматично застосовано розкладку стіків у стилі DJI (мертва зона та експо для портативних стіків).",
+    "xboxSetupHint": "ROG Ally: перемкніть Armoury Crate у режим Gamepad.",
+    "steamDeckSetupHint": "Steam Deck (Desktop): утримуйте ≡ 2–3 с для режиму Gamepad; у Game Mode оберіть Gamepad with Mouse Trackpad."
   },
   "mapPanel": {
     "attitude": "Орієнтація",

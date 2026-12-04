@@ -13,6 +13,7 @@
 
 import { useTranslation } from 'react-i18next';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { usePseudoTxStore } from '../../stores/pseudo-tx-store';
 
 export interface VirtualSticksProps {
   /** Called on every change with [leftX, leftY, rightX, rightY], each -1..1. */
@@ -29,9 +30,17 @@ const CENTER: PadState = { x: 0, y: 0 };
 
 export function VirtualSticks({ onAxes, disabled }: VirtualSticksProps): JSX.Element {
   const { t } = useTranslation();
+  const stickMode = usePseudoTxStore((s) => s.stickMode);
+  const isMode1 = stickMode === 'mode1';
+
   // Throttle stick holds its position; the attitude stick springs back.
-  const [left, setLeft] = useState<PadState>({ x: 0, y: 1 });
-  const [right, setRight] = useState<PadState>(CENTER);
+  const [left, setLeft] = useState<PadState>(() => (isMode1 ? CENTER : { x: 0, y: 1 }));
+  const [right, setRight] = useState<PadState>(() => (isMode1 ? { x: 0, y: 1 } : CENTER));
+
+  useEffect(() => {
+    setLeft(isMode1 ? CENTER : { x: 0, y: 1 });
+    setRight(isMode1 ? { x: 0, y: 1 } : CENTER);
+  }, [isMode1]);
 
   const push = useCallback((l: PadState, r: PadState) => {
     onAxes([l.x, l.y, r.x, r.y]);
@@ -42,12 +51,17 @@ export function VirtualSticks({ onAxes, disabled }: VirtualSticksProps): JSX.Ele
   // Losing the window must not leave the sticks held where they were.
   useEffect(() => {
     const centre = () => {
-      setRight(CENTER);
-      setLeft((prev) => ({ x: 0, y: prev.y }));
+      if (isMode1) {
+        setLeft(CENTER);
+        setRight((prev) => ({ x: 0, y: prev.y }));
+      } else {
+        setRight(CENTER);
+        setLeft((prev) => ({ x: 0, y: prev.y }));
+      }
     };
     window.addEventListener('blur', centre);
     return () => window.removeEventListener('blur', centre);
-  }, []);
+  }, [isMode1]);
 
   return (
     <div className="grid grid-cols-2 gap-3">
@@ -56,14 +70,14 @@ export function VirtualSticks({ onAxes, disabled }: VirtualSticksProps): JSX.Ele
         value={left}
         disabled={disabled}
         onChange={setLeft}
-        onRelease={() => setLeft((prev) => ({ x: 0, y: prev.y }))}
+        onRelease={() => setLeft((prev) => (isMode1 ? CENTER : { x: 0, y: prev.y }))}
       />
       <Pad
         label={t('panels:virtualSticks.right')}
         value={right}
         disabled={disabled}
         onChange={setRight}
-        onRelease={() => setRight(CENTER)}
+        onRelease={() => setRight((prev) => (isMode1 ? { x: 0, y: prev.y } : CENTER))}
       />
     </div>
   );
