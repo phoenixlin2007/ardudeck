@@ -338,7 +338,8 @@ export function virtualChannels(
 
 /**
  * A fresh pad mapping placed by the vehicle's own RCMAP_*, rather than
- * channel-n-to-axis-n.
+ * channel-n-to-axis-n. Keeps switch channels 5-8 on the default axis-order
+ * assumption for generic controllers while applying DJI-correct stick polarity.
  */
 export function mappingFromRcFunctions(
   fns: RcFunctionMap = DEFAULT_RC_FUNCTIONS,
@@ -346,5 +347,11 @@ export function mappingFromRcFunctions(
   profile: Exclude<ControllerDeviceProfile, 'custom'> = 'xbox',
   hint?: HandheldRawHint,
 ): ChannelMap[] {
-  return buildHandheldMapping(profile, stickMode, fns, hint);
+  const out = buildHandheldMapping(profile, stickMode, fns, hint);
+  const stickChannels = new Set([fns.roll, fns.pitch, fns.throttle, fns.yaw].map((c) => Math.round(c) - 1));
+  const defaults = defaultMapping();
+  for (let i = 4; i < 8; i++) {
+    if (!stickChannels.has(i)) out[i] = defaults[i]!;
+  }
+  return out;
 }
