@@ -78,6 +78,34 @@ export interface TouchMissionStrings {
   lanRemoteConnected: (host: string) => string;
   lanRemoteConnecting: string;
   lanRemoteOffline: string;
+  checkButton: string;
+  checkStop: string;
+  checkSafetyMargin: string;
+  checkSafetyMarginTitle: string;
+  checkSafetyMarginDesc: string;
+  checkRunNow: string;
+  checkNeedWaypoints: string;
+  checkLoadingTerrain: string;
+  checkScanningProgress: (legLabel: string, pct: number, marginM: number) => string;
+  checkProbeClearance: (clearanceM: number) => string;
+  checkProbeDanger: (clearanceM: number) => string;
+  checkElevationUnavailable: string;
+  checkHazardTitle: (wpNum: number) => string;
+  checkHazardSegment: (fromNum: number, toNum: number) => string;
+  checkHazardKindTerrain: string;
+  checkHazardKindBuilding: string;
+  checkMetricFlightAlt: string;
+  checkMetricObstacleTop: string;
+  checkMetricClearance: string;
+  checkObstacleDetail: (terrainM: number, buildingM: number) => string;
+  checkClearanceVsMargin: (clearanceM: number, marginM: number) => string;
+  checkAutoRaise: (wpNum: number, newAltM: number, deltaM: number) => string;
+  checkContinueScan: string;
+  checkEditWp: string;
+  checkPassTitle: string;
+  checkPassSummary: (minClearanceM: number, marginM: number, hasBuildings: boolean) => string;
+  checkRecheck: string;
+  checkDismiss: string;
 }
 
 const ZH_TW: TouchMissionStrings = {
@@ -165,6 +193,42 @@ const ZH_TW: TouchMissionStrings = {
   lanRemoteConnected: (host) => `Wi-Fi 已連線主機 (${host})`, // i18n-exempt
   lanRemoteConnecting: '正在連線至 Mac 主機…', // i18n-exempt
   lanRemoteOffline: '主機未連線 · 目前為離線預覽模式', // i18n-exempt
+  checkButton: 'Check', // i18n-exempt
+  checkStop: '停止', // i18n-exempt
+  checkSafetyMargin: '安全邊界', // i18n-exempt
+  checkSafetyMarginTitle: '3D 地景碰撞安全邊界', // i18n-exempt
+  checkSafetyMarginDesc: '檢查航線與 3D DEM 地形及建物高度的最小垂直淨空（預設 15m）。', // i18n-exempt
+  checkRunNow: '立即開始檢查', // i18n-exempt
+  checkNeedWaypoints: '請先在地圖上新增至少 1 個航點再進行檢查', // i18n-exempt
+  checkLoadingTerrain: '正在載入 3D 地形與建物高度資料…', // i18n-exempt
+  checkScanningProgress: (legLabel, pct, marginM) =>
+    `3D 碰撞檢查中 · ${legLabel} (${pct}%) · 邊界 ${marginM}m`, // i18n-exempt
+  checkProbeClearance: (clearanceM) => `淨空 +${Math.round(clearanceM)}m`, // i18n-exempt
+  checkProbeDanger: (clearanceM) =>
+    clearanceM < 0 ? `穿地 ${Math.round(clearanceM)}m` : `淨空僅 ${Math.round(clearanceM)}m`, // i18n-exempt
+  checkElevationUnavailable: '無法取得 3D 地形高度資料，請確認網路連線或離線地形快取', // i18n-exempt
+  checkHazardTitle: (wpNum) => `碰撞危險警報 · 停在 WP #${wpNum}`, // i18n-exempt
+  checkHazardSegment: (fromNum, toNum) =>
+    fromNum === toNum ? `WP #${fromNum}` : `WP #${fromNum} → #${toNum}`, // i18n-exempt
+  checkHazardKindTerrain: '3D 地形碰撞', // i18n-exempt
+  checkHazardKindBuilding: '3D 建物碰撞', // i18n-exempt
+  checkMetricFlightAlt: '航線高度 (MSL)', // i18n-exempt
+  checkMetricObstacleTop: '3D 障礙頂部', // i18n-exempt
+  checkMetricClearance: '實際淨空', // i18n-exempt
+  checkObstacleDetail: (terrainM, buildingM) =>
+    buildingM > 0
+      ? `${Math.round(terrainM + buildingM)}m (地${Math.round(terrainM)}+建${Math.round(buildingM)})`
+      : `${Math.round(terrainM)}m (地形)`, // i18n-exempt
+  checkClearanceVsMargin: (clearanceM, marginM) =>
+    `${clearanceM >= 0 ? '+' : ''}${Math.round(clearanceM)}m / 需 ${marginM}m`, // i18n-exempt
+  checkAutoRaise: (wpNum, newAltM, deltaM) => `抬升 WP #${wpNum} 至 ${newAltM}m (+${deltaM}m)`, // i18n-exempt
+  checkContinueScan: '繼續檢查', // i18n-exempt
+  checkEditWp: '停在此航點調整', // i18n-exempt
+  checkPassTitle: '3D 地景碰撞檢查通過', // i18n-exempt
+  checkPassSummary: (minClearanceM, marginM, hasBuildings) =>
+    `最低淨空 +${Math.round(minClearanceM)}m（安全邊界 ${marginM}m）· ${hasBuildings ? '已檢查 3D 地形與建物' : '已檢查 3D 地形'}`, // i18n-exempt
+  checkRecheck: '重新檢查', // i18n-exempt
+  checkDismiss: '關閉', // i18n-exempt
 };
 
 const ZH_CN: TouchMissionStrings = {
@@ -245,6 +309,42 @@ const ZH_CN: TouchMissionStrings = {
   lanRemoteConnected: (host) => `Wi-Fi 已连接主机 (${host})`, // i18n-exempt
   lanRemoteConnecting: '正在连接至主机…', // i18n-exempt
   lanRemoteOffline: '主机未连接 · 当前为离线预览模式', // i18n-exempt
+  checkButton: 'Check', // i18n-exempt
+  checkStop: '停止', // i18n-exempt
+  checkSafetyMargin: '安全边界', // i18n-exempt
+  checkSafetyMarginTitle: '3D 地景碰撞安全边界', // i18n-exempt
+  checkSafetyMarginDesc: '检查航线与 3D DEM 地形及建筑高度的最小垂直净空（默认 15m）。', // i18n-exempt
+  checkRunNow: '立即开始检查', // i18n-exempt
+  checkNeedWaypoints: '请先在地图上添加至少 1 个航点再进行检查', // i18n-exempt
+  checkLoadingTerrain: '正在加载 3D 地形与建筑高度数据…', // i18n-exempt
+  checkScanningProgress: (legLabel, pct, marginM) =>
+    `3D 碰撞检查中 · ${legLabel} (${pct}%) · 边界 ${marginM}m`, // i18n-exempt
+  checkProbeClearance: (clearanceM) => `净空 +${Math.round(clearanceM)}m`, // i18n-exempt
+  checkProbeDanger: (clearanceM) =>
+    clearanceM < 0 ? `穿地 ${Math.round(clearanceM)}m` : `净空仅 ${Math.round(clearanceM)}m`, // i18n-exempt
+  checkElevationUnavailable: '无法获取 3D 地形高度数据，请确认网络连接或离线地形缓存', // i18n-exempt
+  checkHazardTitle: (wpNum) => `碰撞危险警报 · 停在 WP #${wpNum}`, // i18n-exempt
+  checkHazardSegment: (fromNum, toNum) =>
+    fromNum === toNum ? `WP #${fromNum}` : `WP #${fromNum} → #${toNum}`, // i18n-exempt
+  checkHazardKindTerrain: '3D 地形碰撞', // i18n-exempt
+  checkHazardKindBuilding: '3D 建筑碰撞', // i18n-exempt
+  checkMetricFlightAlt: '航线高度 (MSL)', // i18n-exempt
+  checkMetricObstacleTop: '3D 障碍顶部', // i18n-exempt
+  checkMetricClearance: '实际净空', // i18n-exempt
+  checkObstacleDetail: (terrainM, buildingM) =>
+    buildingM > 0
+      ? `${Math.round(terrainM + buildingM)}m (地${Math.round(terrainM)}+建${Math.round(buildingM)})`
+      : `${Math.round(terrainM)}m (地形)`, // i18n-exempt
+  checkClearanceVsMargin: (clearanceM, marginM) =>
+    `${clearanceM >= 0 ? '+' : ''}${Math.round(clearanceM)}m / 需 ${marginM}m`, // i18n-exempt
+  checkAutoRaise: (wpNum, newAltM, deltaM) => `抬升 WP #${wpNum} 至 ${newAltM}m (+${deltaM}m)`, // i18n-exempt
+  checkContinueScan: '继续检查', // i18n-exempt
+  checkEditWp: '停在此航点调整', // i18n-exempt
+  checkPassTitle: '3D 地景碰撞检查通过', // i18n-exempt
+  checkPassSummary: (minClearanceM, marginM, hasBuildings) =>
+    `最低净空 +${Math.round(minClearanceM)}m（安全边界 ${marginM}m）· ${hasBuildings ? '已检查 3D 地形与建筑' : '已检查 3D 地形'}`, // i18n-exempt
+  checkRecheck: '重新检查', // i18n-exempt
+  checkDismiss: '关闭', // i18n-exempt
 };
 
 const EN: TouchMissionStrings = {
@@ -332,6 +432,42 @@ const EN: TouchMissionStrings = {
   lanRemoteConnected: (host) => `Wi-Fi linked to host (${host})`, // i18n-exempt
   lanRemoteConnecting: 'Connecting to host…', // i18n-exempt
   lanRemoteOffline: 'Host offline · standalone preview mode', // i18n-exempt
+  checkButton: 'Check', // i18n-exempt
+  checkStop: 'Stop', // i18n-exempt
+  checkSafetyMargin: 'Safety Margin', // i18n-exempt
+  checkSafetyMarginTitle: '3D Collision Safety Margin', // i18n-exempt
+  checkSafetyMarginDesc: 'Minimum vertical clearance above 3D DEM terrain & buildings (default 15m).', // i18n-exempt
+  checkRunNow: 'Start Check Now', // i18n-exempt
+  checkNeedWaypoints: 'Add at least 1 waypoint on the map before checking', // i18n-exempt
+  checkLoadingTerrain: 'Loading 3D terrain & building heights…', // i18n-exempt
+  checkScanningProgress: (legLabel, pct, marginM) =>
+    `Checking 3D clearance · ${legLabel} (${pct}%) · Margin ${marginM}m`, // i18n-exempt
+  checkProbeClearance: (clearanceM) => `Clear +${Math.round(clearanceM)}m`, // i18n-exempt
+  checkProbeDanger: (clearanceM) =>
+    clearanceM < 0 ? `Impact ${Math.round(clearanceM)}m` : `Low +${Math.round(clearanceM)}m`, // i18n-exempt
+  checkElevationUnavailable: 'Unable to load 3D terrain elevation data (check network or DEM cache)', // i18n-exempt
+  checkHazardTitle: (wpNum) => `Collision Alert · Stopped at WP #${wpNum}`, // i18n-exempt
+  checkHazardSegment: (fromNum, toNum) =>
+    fromNum === toNum ? `WP #${fromNum}` : `WP #${fromNum} → #${toNum}`, // i18n-exempt
+  checkHazardKindTerrain: '3D Terrain Risk', // i18n-exempt
+  checkHazardKindBuilding: '3D Building Risk', // i18n-exempt
+  checkMetricFlightAlt: 'Flight Alt (MSL)', // i18n-exempt
+  checkMetricObstacleTop: '3D Obstacle Top', // i18n-exempt
+  checkMetricClearance: 'Clearance', // i18n-exempt
+  checkObstacleDetail: (terrainM, buildingM) =>
+    buildingM > 0
+      ? `${Math.round(terrainM + buildingM)}m (Gnd ${Math.round(terrainM)}+Bldg ${Math.round(buildingM)})`
+      : `${Math.round(terrainM)}m (Terrain)`, // i18n-exempt
+  checkClearanceVsMargin: (clearanceM, marginM) =>
+    `${clearanceM >= 0 ? '+' : ''}${Math.round(clearanceM)}m / need ${marginM}m`, // i18n-exempt
+  checkAutoRaise: (wpNum, newAltM, deltaM) => `Raise WP #${wpNum} to ${newAltM}m (+${deltaM}m)`, // i18n-exempt
+  checkContinueScan: 'Continue Check', // i18n-exempt
+  checkEditWp: 'Edit Waypoint', // i18n-exempt
+  checkPassTitle: '3D Collision Check Passed', // i18n-exempt
+  checkPassSummary: (minClearanceM, marginM, hasBuildings) =>
+    `Min clearance +${Math.round(minClearanceM)}m (margin ${marginM}m) · ${hasBuildings ? '3D terrain + buildings' : '3D terrain'}`, // i18n-exempt
+  checkRecheck: 'Check Again', // i18n-exempt
+  checkDismiss: 'Dismiss', // i18n-exempt
 };
 
 export function useTouchStrings(): TouchMissionStrings {

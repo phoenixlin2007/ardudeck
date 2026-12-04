@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowLeft,
   ArrowRight,
   Check,
@@ -11,6 +12,7 @@ import {
   Download,
   Hand,
   Layers,
+  Loader2,
   MapPinPlus,
   Maximize2,
   Minus,
@@ -20,6 +22,10 @@ import {
   Plus,
   Redo2,
   RotateCcw,
+  ShieldAlert,
+  ShieldCheck,
+  SlidersHorizontal,
+  Square,
   Trash2,
   Undo2,
   Wifi,
@@ -62,8 +68,15 @@ import {
 } from './touch-lan-client';
 import { useTouchLanHostStore } from './touch-lan-host';
 import {
+  buildRouteSamples,
+  evaluateRouteCollisions,
+  loadTouchCollisionSurface,
+  type CollisionCheckSample,
+} from './touch-collision-check';
+import {
   TOUCH_LAYER_KEYS,
   TouchMissionMap,
+  type TouchCollisionMapOverlay,
   type TouchLayerKey,
   type TouchMissionMapHandle,
 } from './TouchMissionMap';
@@ -129,12 +142,14 @@ export function TouchMissionOverlay({ standalonePreview = false }: TouchMissionO
     defaultAltitudeM,
     useSplineForDraw,
     drawDensity,
+    safetyMarginM,
     draftStroke,
     close,
     setTool,
     setDefaultAltitudeM,
     setUseSplineForDraw,
     setDrawDensity,
+    setSafetyMarginM,
     setDraftStroke,
   } = useTouchMissionStore();
 
@@ -183,6 +198,48 @@ export function TouchMissionOverlay({ standalonePreview = false }: TouchMissionO
   const [bearingDeg, setBearingDeg] = useState(0);
   const [confirmClearArmed, setConfirmClearArmed] = useState(false);
   const [toast, setToast] = useState<{ text: string; tone: 'ok' | 'err' | 'info' } | null>(null);
+  const [marginPopoverOpen, setMarginPopoverOpen] = useState(false);
+
+  // ─── 3D Terrain & Building Collision Check State ─────────────────────────
+  interface CollisionCheckUiState {
+    status: 'idle' | 'loading' | 'scanning' | 'hazard' | 'safe';
+    samples: CollisionCheckSample[];
+    currentIndex: number;
+    hazard: CollisionCheckSample | null;
+    problemSeqs: number[];
+    minClearanceM: number | null;
+    buildingsLoaded: boolean;
+    alertDismissed: boolean;
+  }
+
+  const [checkState, setCheckState] = useState<CollisionCheckUiState>({
+    status: 'idle',
+    samples: [],
+    currentIndex: -1,
+    hazard: null,
+    problemSeqs: [],
+    minClearanceM: null,
+    buildingsLoaded: false,
+    alertDismissed: false,
+  });
+
+  const checkRunIdRef = useRef(0);
+  const checkTimerRef = useRef<number | null>(null);
+  const recheckAfterRaiseRef = useRef<{ seq: number; targetAlt: number; expiresAt: number } | null>(null);
+
+  const clearCheckTimer = useCallback(() => {
+    if (checkTimerRef.current !== null) {
+      window.clearTimeout(checkTimerRef.current);
+      checkTimerRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      checkRunIdRef.current++;
+      clearCheckTimer();
+    };
+  }, [clearCheckTimer]);
 
   const showNotice = useCallback((text: string, tone: 'ok' | 'err' | 'info' = 'info') => {
     setToast({ text, tone });
@@ -513,6 +570,299 @@ export function TouchMissionOverlay({ standalonePreview = false }: TouchMissionO
     window.setTimeout(() => setCopiedUrl((cur) => (cur === url ? null : cur)), 1800);
   }, []);
 
+  // ─── 3D Collision Check Actions ──────────────────────────────────────────
+  const resetCollisionCheck = useCallback(() => {
+    checkRunIdRef.current++;
+    clearCheckTimer();
+    setCheckState({
+      status: 'idle',
+      samples: [],
+      currentIndex: -1,
+      hazard: null,
+      problemSeqs: [],
+      minClearanceM: null,
+      buildingsLoaded: false,
+      alertDismissed: false,
+    });
+  }, [clearCheckTimer]);
+
+  const runProgressiveScan = useCallback(
+    (
+      samples: CollisionCheckSample[],
+      startIdx: number,
+      runId: number,
+      buildingsLoaded: boolean,
+      initialProblemSeqs: number[],
+      initialMinClearance: number | null,
+    ) => {
+      clearCheckTimer();
+      if (samples.length === 0 || startIdx >= samples.length) {
+        setCheckState({
+          status: initialProblemSeqs.length > 0 ? 'idle' : 'safe',
+          samples,
+          currentIndex: samples.length - 1,
+          hazard: null,
+          problemSeqs: initialProblemSeqs,
+          minClearanceM: initialMinClearance,
+          buildingsLoaded,
+          alertDismissed: false,
+        });
+        return;
+      }
+
+      // Pace the visual sweep along the route to ~2.4s so progress is clearly legible on the map
+      const stepMs = Math.max(18, Math.min(55, Math.round(2400 / Math.max(1, samples.length))));
+      let idx = startIdx;
+      let minClear = initialMinClearance;
+      const problems = [...initialProblemSeqs];
+
+      const tick = () => {
+        if (runId !== checkRunIdRef.current) return;
+        const sample = samples[idx];
+        if (!sample) return;
+
+        if (sample.clearanceM !== null) {
+          minClear = minClear === null ? sample.clearanceM : Math.min(minClear, sample.clearanceM);
+        }
+
+        if (sample.isHazard) {
+          if (!problems.includes(sample.problemSeq)) {
+            problems.push(sample.problemSeq);
+          }
+          clearCheckTimer();
+          setCheckState({
+            status: 'hazard',
+            samples,
+            currentIndex: idx,
+            hazard: sample,
+            problemSeqs: problems,
+            minClearanceM: minClear,
+            buildingsLoaded,
+            alertDismissed: false,
+          });
+          setSelectedSeq(sample.problemSeq);
+          mapHandleRef.current?.focusPoint(sample.problemLat, sample.problemLon, 16);
+          try {
+            navigator.vibrate?.([120, 60, 120]);
+          } catch {
+            // Ignore vibration unsupported
+          }
+          return;
+        }
+
+        if (idx >= samples.length - 1) {
+          clearCheckTimer();
+          setCheckState({
+            status: problems.length > 0 ? 'hazard' : 'safe',
+            samples,
+            currentIndex: idx,
+            hazard: null,
+            problemSeqs: problems,
+            minClearanceM: minClear,
+            buildingsLoaded,
+            alertDismissed: problems.length > 0,
+          });
+          return;
+        }
+
+        setCheckState({
+          status: 'scanning',
+          samples,
+          currentIndex: idx,
+          hazard: null,
+          problemSeqs: problems,
+          minClearanceM: minClear,
+          buildingsLoaded,
+          alertDismissed: false,
+        });
+        idx++;
+        checkTimerRef.current = window.setTimeout(tick, stepMs);
+      };
+
+      tick();
+    },
+    [clearCheckTimer, setSelectedSeq],
+  );
+
+  const startCollisionCheck = useCallback(async () => {
+    setMarginPopoverOpen(false);
+    setLanPopoverOpen(false);
+
+    const currentItems = useMissionStore.getState().missionItems;
+    const currentHome = useMissionStore.getState().homePosition;
+    const marginM = useTouchMissionStore.getState().safetyMarginM;
+
+    if (buildRouteSamples(currentItems).length === 0) {
+      showNotice(s.checkNeedWaypoints, 'info');
+      return;
+    }
+
+    const runId = ++checkRunIdRef.current;
+    clearCheckTimer();
+    mapHandleRef.current?.fitMission();
+
+    setCheckState({
+      status: 'loading',
+      samples: [],
+      currentIndex: -1,
+      hazard: null,
+      problemSeqs: [],
+      minClearanceM: null,
+      buildingsLoaded: false,
+      alertDismissed: false,
+    });
+
+    const surface = await loadTouchCollisionSurface(currentItems, currentHome);
+    if (runId !== checkRunIdRef.current) return;
+
+    if (surface.elevationSource === 'unavailable') {
+      resetCollisionCheck();
+      showNotice(s.checkElevationUnavailable, 'err');
+      return;
+    }
+
+    const evaluated = evaluateRouteCollisions(currentItems, currentHome, surface, marginM);
+    if (runId !== checkRunIdRef.current) return;
+    if (evaluated.length === 0) {
+      resetCollisionCheck();
+      return;
+    }
+
+    runProgressiveScan(evaluated, 0, runId, surface.buildingsLoaded, [], null);
+  }, [clearCheckTimer, resetCollisionCheck, runProgressiveScan, s.checkElevationUnavailable, s.checkNeedWaypoints, showNotice]);
+
+  const handleContinueCheck = useCallback(() => {
+    if (checkState.status !== 'hazard' || !checkState.hazard) return;
+    const { samples, currentIndex, hazard, problemSeqs, minClearanceM, buildingsLoaded } = checkState;
+    const runId = ++checkRunIdRef.current;
+
+    // Advance past contiguous hazard samples belonging to the same waypoint so we find the next distinct risk
+    let nextIdx = currentIndex + 1;
+    while (
+      nextIdx < samples.length &&
+      samples[nextIdx]!.isHazard &&
+      samples[nextIdx]!.problemSeq === hazard.problemSeq
+    ) {
+      nextIdx++;
+    }
+
+    if (nextIdx >= samples.length) {
+      setCheckState((prev) => ({
+        ...prev,
+        currentIndex: samples.length - 1,
+        alertDismissed: true,
+      }));
+      return;
+    }
+
+    runProgressiveScan(samples, nextIdx, runId, buildingsLoaded, problemSeqs, minClearanceM);
+  }, [checkState, runProgressiveScan]);
+
+  const handleAutoRaiseHazard = useCallback(() => {
+    const hazard = checkState.hazard;
+    if (!hazard || hazard.recommendedAlt === null) return;
+    recheckAfterRaiseRef.current = {
+      seq: hazard.problemSeq,
+      targetAlt: hazard.recommendedAlt,
+      expiresAt: Date.now() + 3000,
+    };
+    doUpdateWaypoint(hazard.problemSeq, { altitude: hazard.recommendedAlt });
+    setSelectedSeq(hazard.problemSeq);
+  }, [checkState.hazard, doUpdateWaypoint, setSelectedSeq]);
+
+  // Invalidate stale check overlays if mission geometry/altitudes change; auto re-check after one-tap raise
+  const missionGeometrySignature = useMemo(
+    () =>
+      missionItems
+        .map((w) => `${w.seq}:${w.command}:${w.frame}:${w.latitude.toFixed(6)}:${w.longitude.toFixed(6)}:${w.altitude}`)
+        .join('|'),
+    [missionItems],
+  );
+  const prevMissionSigRef = useRef(missionGeometrySignature);
+
+  useEffect(() => {
+    if (prevMissionSigRef.current === missionGeometrySignature) return;
+    prevMissionSigRef.current = missionGeometrySignature;
+
+    const pending = recheckAfterRaiseRef.current;
+    if (pending) {
+      const updated = missionItems.find((w) => w.seq === pending.seq);
+      if (updated && Math.round(updated.altitude) === Math.round(pending.targetAlt)) {
+        recheckAfterRaiseRef.current = null;
+        void startCollisionCheck();
+        return;
+      }
+      if (Date.now() > pending.expiresAt) {
+        recheckAfterRaiseRef.current = null;
+      }
+    }
+
+    if (checkState.status !== 'idle') {
+      resetCollisionCheck();
+    }
+  }, [missionGeometrySignature, missionItems, checkState.status, resetCollisionCheck, startCollisionCheck]);
+
+  // Build map overlay payload from collision check progress
+  const collisionOverlay = useMemo<TouchCollisionMapOverlay | null>(() => {
+    if (checkState.status === 'idle' || checkState.samples.length === 0 || checkState.currentIndex < 0) {
+      return null;
+    }
+    const upto = checkState.samples.slice(0, checkState.currentIndex + 1);
+    const checkedCoords: Array<[number, number]> = upto.map((p) => [p.lon, p.lat]);
+    const hazardSegments: Array<Array<[number, number]>> = [];
+    const hazardPoints: Array<[number, number]> = [];
+    let currentSeg: Array<[number, number]> = [];
+
+    for (let i = 0; i < upto.length; i++) {
+      const pt = upto[i]!;
+      if (pt.isHazard) {
+        hazardPoints.push([pt.lon, pt.lat]);
+        if (currentSeg.length === 0 && i > 0) {
+          const prev = upto[i - 1]!;
+          currentSeg.push([prev.lon, prev.lat]);
+        }
+        currentSeg.push([pt.lon, pt.lat]);
+      } else if (currentSeg.length > 0) {
+        if (currentSeg.length >= 2) hazardSegments.push(currentSeg);
+        currentSeg = [];
+      }
+    }
+    if (currentSeg.length >= 2) hazardSegments.push(currentSeg);
+
+    const activeSample = checkState.samples[checkState.currentIndex];
+    const showProbe = (checkState.status === 'scanning' || checkState.status === 'hazard') && activeSample;
+    const probe = showProbe
+      ? {
+          lat: activeSample.lat,
+          lon: activeSample.lon,
+          progressPct: Math.round(activeSample.progress * 100),
+          legLabel: s.checkHazardSegment(activeSample.fromDisplayNum, activeSample.toDisplayNum),
+          clearanceText:
+            activeSample.clearanceM !== null
+              ? activeSample.isHazard
+                ? s.checkProbeDanger(activeSample.clearanceM)
+                : s.checkProbeClearance(activeSample.clearanceM)
+              : null,
+          isHazard: activeSample.isHazard,
+        }
+      : null;
+
+    return {
+      status: checkState.status,
+      checkedCoords,
+      hazardSegments,
+      hazardPoints,
+      probe,
+      problemSeqs: checkState.problemSeqs,
+      activeProblemSeq: checkState.status === 'hazard' ? (checkState.hazard?.problemSeq ?? null) : null,
+    };
+  }, [checkState, s]);
+
+  const isCheckingActive = checkState.status === 'loading' || checkState.status === 'scanning';
+  const activeScanSample =
+    checkState.currentIndex >= 0 ? checkState.samples[checkState.currentIndex] ?? null : null;
+  const activeScanPct = activeScanSample ? Math.round(activeScanSample.progress * 100) : 0;
+
   const isUploading = isLoading && progress?.operation === 'upload';
   const isDownloading = isLoading && progress?.operation === 'download';
 
@@ -555,6 +905,7 @@ export function TouchMissionOverlay({ standalonePreview = false }: TouchMissionO
         layerKey={activeLayer}
         draftStroke={draftStroke}
         draftSimplified={draftSimplified}
+        collisionOverlay={collisionOverlay}
         onBearingChange={setBearingDeg}
         onTapAdd={handleTapAdd}
         onSelectWaypoint={setSelectedSeq}
@@ -618,8 +969,152 @@ export function TouchMissionOverlay({ standalonePreview = false }: TouchMissionO
           </span>
         </div>
 
-        {/* Right: Map Layer, Download, and Exit Button */}
-        <div className="pointer-events-auto flex items-center gap-2 shrink-0">
+        {/* Right: 3D Collision Check + Safety Margin, Map Layer, Download, Wi-Fi, Exit */}
+        <div className="pointer-events-auto flex items-center gap-1.5 sm:gap-2 shrink-0">
+          {/* Split 3D Collision Check Button + Adjustable Safety Margin (default 15m) */}
+          <div className="relative flex items-center rounded-full bg-slate-950/85 border border-white/15 backdrop-blur-md shadow-lg">
+            <button
+              type="button"
+              onClick={() => {
+                if (isCheckingActive) resetCollisionCheck();
+                else void startCollisionCheck();
+              }}
+              style={{ touchAction: 'manipulation' }}
+              className={`h-10 pl-3 pr-2.5 rounded-l-full text-xs font-semibold active:scale-95 transition flex items-center gap-1.5 ${
+                isCheckingActive
+                  ? 'bg-sky-500/25 text-sky-200'
+                  : checkState.status === 'hazard'
+                  ? 'bg-rose-500/25 text-rose-200 hover:bg-rose-500/35'
+                  : checkState.status === 'safe'
+                  ? 'bg-emerald-500/25 text-emerald-200 hover:bg-emerald-500/35'
+                  : 'text-slate-100 hover:bg-white/10'
+              }`}
+              aria-label={s.checkButton}
+            >
+              {isCheckingActive ? (
+                <Loader2 className="w-4 h-4 text-sky-300 animate-spin" />
+              ) : checkState.status === 'hazard' ? (
+                <ShieldAlert className="w-4 h-4 text-rose-400" />
+              ) : (
+                <ShieldCheck
+                  className={`w-4 h-4 ${
+                    checkState.status === 'safe' ? 'text-emerald-400' : 'text-emerald-300'
+                  }`}
+                />
+              )}
+              <span className="tabular-nums">
+                {isCheckingActive
+                  ? checkState.status === 'scanning'
+                    ? `${activeScanPct}%`
+                    : s.checkStop
+                  : s.checkButton}
+              </span>
+            </button>
+
+            <div className="w-px h-5 bg-white/15" />
+
+            <button
+              type="button"
+              onClick={() => {
+                setLanPopoverOpen(false);
+                setMarginPopoverOpen((v) => !v);
+              }}
+              style={{ touchAction: 'manipulation' }}
+              className={`h-10 pl-2 pr-2.5 rounded-r-full text-[11px] font-bold tabular-nums active:scale-95 transition flex items-center gap-1 ${
+                marginPopoverOpen
+                  ? 'bg-sky-500/25 text-sky-200'
+                  : 'text-slate-300 hover:bg-white/10 hover:text-white'
+              }`}
+              aria-label={s.checkSafetyMargin}
+            >
+              <SlidersHorizontal className="w-3 h-3 text-sky-400" />
+              <span>
+                {/* i18n-exempt */}
+                {`${safetyMarginM}m`}
+              </span>
+            </button>
+
+            {marginPopoverOpen && (
+              <>
+                <div className="fixed inset-0 z-40" onClick={() => setMarginPopoverOpen(false)} />
+                <div
+                  className="absolute right-0 top-12 z-50 w-[min(300px,calc(100vw-2rem))] rounded-2xl bg-slate-950/95 border border-white/20 backdrop-blur-xl shadow-2xl p-3.5 flex flex-col gap-3 text-left"
+                  style={{ touchAction: 'manipulation' }}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="text-xs font-bold text-white flex items-center gap-1.5">
+                      <ShieldCheck className="w-4 h-4 text-emerald-400" />
+                      <span>{s.checkSafetyMarginTitle}</span>
+                    </div>
+                    <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/40 text-emerald-200 text-xs font-bold tabular-nums">
+                      {/* i18n-exempt */}
+                      {`${safetyMarginM}m`}
+                    </span>
+                  </div>
+
+                  <p className="text-[11px] text-slate-400 leading-relaxed">{s.checkSafetyMarginDesc}</p>
+
+                  {/* Zero-keyboard steppers */}
+                  <div className="flex items-center justify-between gap-1 bg-white/5 p-1 rounded-xl border border-white/10">
+                    {[-10, -5, -1].map((d) => (
+                      <button
+                        key={d}
+                        type="button"
+                        onClick={() => setSafetyMarginM(safetyMarginM + d)}
+                        style={{ touchAction: 'manipulation' }}
+                        className="flex-1 h-9 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-semibold text-white active:scale-95"
+                      >
+                        {d}
+                      </button>
+                    ))}
+                    {[1, 5, 10].map((d) => (
+                      <button
+                        key={d}
+                        type="button"
+                        onClick={() => setSafetyMarginM(safetyMarginM + d)}
+                        style={{ touchAction: 'manipulation' }}
+                        className="flex-1 h-9 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-semibold text-white active:scale-95"
+                      >
+                        {/* i18n-exempt */}
+                        {`+${d}`}
+                      </button>
+                    ))}
+                  </div>
+
+                  {/* Quick presets */}
+                  <div className="grid grid-cols-4 gap-1.5">
+                    {[10, 15, 25, 50].map((preset) => (
+                      <button
+                        key={preset}
+                        type="button"
+                        onClick={() => setSafetyMarginM(preset)}
+                        style={{ touchAction: 'manipulation' }}
+                        className={`h-8 rounded-xl text-xs font-semibold tabular-nums border active:scale-95 transition ${
+                          safetyMarginM === preset
+                            ? 'bg-emerald-500 border-emerald-300 text-slate-950'
+                            : 'bg-white/5 border-white/10 text-slate-200 hover:bg-white/15'
+                        }`}
+                      >
+                        {/* i18n-exempt */}
+                        {`${preset}m`}
+                      </button>
+                    ))}
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => void startCollisionCheck()}
+                    style={{ touchAction: 'manipulation' }}
+                    className="h-10 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold flex items-center justify-center gap-1.5 active:scale-95 transition"
+                  >
+                    <ShieldCheck className="w-4 h-4" />
+                    <span>{s.checkRunNow}</span>
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+
           <button
             type="button"
             onClick={handleCycleLayer}
@@ -648,7 +1143,10 @@ export function TouchMissionOverlay({ standalonePreview = false }: TouchMissionO
             <div className="relative">
               <button
                 type="button"
-                onClick={() => setLanPopoverOpen((v) => !v)}
+                onClick={() => {
+                  setMarginPopoverOpen(false);
+                  setLanPopoverOpen((v) => !v);
+                }}
                 style={{ touchAction: 'manipulation' }}
                 className={`h-10 px-3 rounded-full border backdrop-blur-md shadow-lg text-xs font-medium active:scale-95 transition flex items-center gap-1.5 ${
                   hostLanStatus.clientCount > 0
@@ -798,6 +1296,182 @@ export function TouchMissionOverlay({ standalonePreview = false }: TouchMissionO
             </span>
           </div>
         )}
+        {/* 3D Collision Check Live Progress HUD / Alert Card / All-Clear Banner */}
+        {isCheckingActive && (
+          <div className="pointer-events-auto w-full max-w-md rounded-2xl bg-slate-950/92 border border-sky-400/50 backdrop-blur-xl shadow-2xl px-3.5 py-2.5 flex flex-col gap-2">
+            <div className="flex items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-2 min-w-0">
+                <Loader2 className="w-4 h-4 text-sky-400 animate-spin shrink-0" />
+                <span className="font-semibold text-sky-100 truncate">
+                  {checkState.status === 'loading'
+                    ? s.checkLoadingTerrain
+                    : s.checkScanningProgress(
+                        activeScanSample
+                          ? s.checkHazardSegment(activeScanSample.fromDisplayNum, activeScanSample.toDisplayNum)
+                          : '',
+                        activeScanPct,
+                        safetyMarginM,
+                      )}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={resetCollisionCheck}
+                style={{ touchAction: 'manipulation' }}
+                className="shrink-0 h-7 px-2.5 rounded-lg bg-white/10 hover:bg-white/20 text-[11px] font-semibold text-slate-200 flex items-center gap-1 active:scale-95"
+              >
+                <Square className="w-3 h-3 fill-current" />
+                <span>{s.checkStop}</span>
+              </button>
+            </div>
+            <div className="h-1.5 w-full rounded-full bg-white/10 overflow-hidden">
+              <div
+                className={`h-full rounded-full transition-all duration-150 ${
+                  checkState.status === 'loading'
+                    ? 'w-1/3 bg-sky-400 animate-pulse'
+                    : 'bg-emerald-400'
+                }`}
+                style={checkState.status === 'scanning' ? { width: `${Math.max(4, activeScanPct)}%` } : undefined}
+              />
+            </div>
+          </div>
+        )}
+
+        {checkState.status === 'hazard' && checkState.hazard && !checkState.alertDismissed && (
+          <div
+            role="alert"
+            className="pointer-events-auto w-full max-w-lg rounded-2xl bg-rose-950/95 border-2 border-rose-400/80 backdrop-blur-xl shadow-2xl shadow-rose-950/80 p-3.5 flex flex-col gap-2.5"
+          >
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <div className="w-8 h-8 rounded-xl bg-rose-500/25 border border-rose-400/50 flex items-center justify-center shrink-0">
+                  <AlertTriangle className="w-5 h-5 text-rose-300" />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-sm font-bold text-white leading-tight truncate">
+                    {s.checkHazardTitle(checkState.hazard.problemDisplayNum)}
+                  </div>
+                  <div className="flex items-center gap-1.5 mt-0.5">
+                    <span className="px-1.5 py-0.5 rounded-md bg-rose-500/30 border border-rose-400/40 text-[10px] font-bold text-rose-100">
+                      {checkState.hazard.hazardKind === 'building'
+                        ? s.checkHazardKindBuilding
+                        : s.checkHazardKindTerrain}
+                    </span>
+                    <span className="text-[11px] text-rose-200/90 tabular-nums">
+                      {s.checkHazardSegment(checkState.hazard.fromDisplayNum, checkState.hazard.toDisplayNum)}
+                    </span>
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCheckState((prev) => ({ ...prev, alertDismissed: true }))}
+                style={{ touchAction: 'manipulation' }}
+                className="w-8 h-8 rounded-xl bg-white/10 hover:bg-white/20 flex items-center justify-center text-rose-100 shrink-0 active:scale-95"
+                aria-label={s.checkDismiss}
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-3 gap-1.5 rounded-xl bg-black/30 border border-rose-400/25 p-2 text-[11px]">
+              <div className="flex flex-col">
+                <span className="text-rose-200/70 text-[10px]">{s.checkMetricFlightAlt}</span>
+                <span className="font-bold text-white tabular-nums">
+                  {/* i18n-exempt */}
+                  {`${Math.round(checkState.hazard.flightAltMsl)}m`}
+                </span>
+              </div>
+              <div className="flex flex-col">
+                <span className="text-rose-200/70 text-[10px]">{s.checkMetricObstacleTop}</span>
+                <span className="font-bold text-amber-200 tabular-nums truncate">
+                  {checkState.hazard.terrainMsl !== null
+                    ? s.checkObstacleDetail(checkState.hazard.terrainMsl, checkState.hazard.buildingHeightM)
+                    : '—'}
+                </span>
+              </div>
+              <div className="flex flex-col">
+                <span className="text-rose-200/70 text-[10px]">{s.checkMetricClearance}</span>
+                <span className="font-bold text-rose-300 tabular-nums">
+                  {checkState.hazard.clearanceM !== null
+                    ? s.checkClearanceVsMargin(checkState.hazard.clearanceM, safetyMarginM)
+                    : '—'}
+                </span>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {checkState.hazard.recommendedAlt !== null && (
+                <button
+                  type="button"
+                  onClick={handleAutoRaiseHazard}
+                  style={{ touchAction: 'manipulation' }}
+                  className="flex-1 min-w-[160px] h-10 px-3 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-bold shadow-lg active:scale-95 transition"
+                >
+                  {s.checkAutoRaise(
+                    checkState.hazard.problemDisplayNum,
+                    checkState.hazard.recommendedAlt,
+                    checkState.hazard.deficitM,
+                  )}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleContinueCheck}
+                style={{ touchAction: 'manipulation' }}
+                className="h-10 px-3 rounded-xl bg-white/15 hover:bg-white/25 border border-white/20 text-white text-xs font-semibold active:scale-95 transition"
+              >
+                {s.checkContinueScan}
+              </button>
+              <button
+                type="button"
+                onClick={() => setCheckState((prev) => ({ ...prev, alertDismissed: true }))}
+                style={{ touchAction: 'manipulation' }}
+                className="h-10 px-3 rounded-xl bg-rose-500/25 hover:bg-rose-500/35 border border-rose-300/40 text-rose-100 text-xs font-semibold active:scale-95 transition"
+              >
+                {s.checkEditWp}
+              </button>
+            </div>
+          </div>
+        )}
+
+        {checkState.status === 'safe' && (
+          <div className="pointer-events-auto w-full max-w-md rounded-2xl bg-emerald-950/92 border border-emerald-400/60 backdrop-blur-xl shadow-2xl px-3.5 py-2.5 flex items-center justify-between gap-2.5">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <ShieldCheck className="w-5 h-5 text-emerald-400 shrink-0" />
+              <div className="min-w-0">
+                <div className="text-xs font-bold text-emerald-100">{s.checkPassTitle}</div>
+                <div className="text-[11px] text-emerald-200/85 truncate">
+                  {s.checkPassSummary(
+                    checkState.minClearanceM ?? safetyMarginM,
+                    safetyMarginM,
+                    checkState.buildingsLoaded,
+                  )}
+                </div>
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => void startCollisionCheck()}
+                style={{ touchAction: 'manipulation' }}
+                className="h-8 px-2.5 rounded-lg bg-emerald-500/25 hover:bg-emerald-500/35 border border-emerald-400/40 text-[11px] font-semibold text-emerald-100 active:scale-95"
+              >
+                {s.checkRecheck}
+              </button>
+              <button
+                type="button"
+                onClick={resetCollisionCheck}
+                style={{ touchAction: 'manipulation' }}
+                className="w-8 h-8 rounded-lg bg-white/10 hover:bg-white/20 flex items-center justify-center text-emerald-100 active:scale-95"
+                aria-label={s.checkDismiss}
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        )}
+
         {toast ? (
           <div
             className={`px-4 py-2 rounded-full border backdrop-blur-md shadow-xl text-xs font-semibold ${
@@ -810,7 +1484,7 @@ export function TouchMissionOverlay({ standalonePreview = false }: TouchMissionO
           >
             {toast.text}
           </div>
-        ) : !isPhone ? (
+        ) : !isPhone && checkState.status === 'idle' ? (
           <div className="px-3 py-1 rounded-full bg-slate-950/65 border border-white/10 backdrop-blur text-[11px] text-slate-300">
             {tool === 'draw-path'
               ? s.drawHint
@@ -1347,6 +2021,7 @@ export function TouchMissionOverlay({ standalonePreview = false }: TouchMissionO
                 ) : (
                   missionItems.map((wp) => {
                     const isSel = wp.seq === selectedSeq;
+                    const isProblemWp = checkState.problemSeqs.includes(wp.seq);
                     const locNum = locatedSeqNumbers.get(wp.seq);
                     const badge = cmdShortBadge(wp.command, shortCmdLabels);
                     return (
@@ -1356,17 +2031,26 @@ export function TouchMissionOverlay({ standalonePreview = false }: TouchMissionO
                         onClick={() => setSelectedSeq(isSel ? null : wp.seq)}
                         style={{ touchAction: 'manipulation' }}
                         className={`shrink-0 h-11 px-3 rounded-2xl border flex items-center gap-1.5 text-xs font-semibold transition active:scale-95 ${
-                          isSel
+                          isProblemWp && isSel
+                            ? 'bg-rose-500 border-rose-200 text-white shadow-lg shadow-rose-900/50'
+                            : isProblemWp
+                            ? 'bg-rose-950/90 border-rose-400/70 text-rose-100 hover:bg-rose-900/80'
+                            : isSel
                             ? 'bg-sky-500 border-sky-300 text-slate-950'
                             : 'bg-white/10 border-white/10 text-slate-100 hover:bg-white/15'
                         }`}
                       >
+                        {isProblemWp && <AlertTriangle className="w-3.5 h-3.5 shrink-0" />}
                         <span className="font-bold tabular-nums">
                           {locNum !== undefined ? `#${locNum}` : '•'}
                         </span>
                         <span>{badge}</span>
                         {wp.command !== MAV_CMD.NAV_RETURN_TO_LAUNCH && (
-                          <span className={`tabular-nums text-[11px] ${isSel ? 'text-slate-900' : 'text-slate-300'}`}>
+                          <span
+                            className={`tabular-nums text-[11px] ${
+                              isProblemWp ? 'text-rose-100/90' : isSel ? 'text-slate-900' : 'text-slate-300'
+                            }`}
+                          >
                             {/* i18n-exempt */}
                             {`${Math.round(wp.altitude)}m`}
                           </span>

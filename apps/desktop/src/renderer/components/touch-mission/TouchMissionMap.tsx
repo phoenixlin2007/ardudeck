@@ -29,12 +29,36 @@ maplibregl.setWorkerUrl(new URL('maplibre-worker.js', document.baseURI).href);
 export const TOUCH_LAYER_KEYS = ['googleSat', 'satellite', 'osm', 'dark', 'terrain'] as const;
 export type TouchLayerKey = (typeof TOUCH_LAYER_KEYS)[number];
 
+export interface TouchCollisionMapOverlay {
+  status: 'idle' | 'loading' | 'scanning' | 'hazard' | 'safe';
+  /** Checked route polyline coordinates [lon, lat][] up to current scanner head */
+  checkedCoords: Array<[number, number]>;
+  /** Highlighted hazard polyline segments [lon, lat][][] */
+  hazardSegments: Array<Array<[number, number]>>;
+  /** Highlighted exact hazard points [lon, lat][] */
+  hazardPoints: Array<[number, number]>;
+  /** Active scanner probe sitting directly on the route */
+  probe: {
+    lat: number;
+    lon: number;
+    progressPct: number;
+    legLabel: string;
+    clearanceText: string | null;
+    isHazard: boolean;
+  } | null;
+  /** Waypoint seqs flagged with collision risk */
+  problemSeqs: number[];
+  /** Currently stopped / focused problematic waypoint seq */
+  activeProblemSeq: number | null;
+}
+
 export interface TouchMissionMapHandle {
   zoomIn: () => void;
   zoomOut: () => void;
   resetNorth: () => void;
   fitMission: () => void;
   centerOnVehicle: () => void;
+  focusPoint: (lat: number, lon: number, minZoom?: number) => void;
   getCenter: () => LatLon | null;
 }
 
@@ -53,6 +77,7 @@ interface TouchMissionMapProps {
   layerKey: TouchLayerKey;
   draftStroke: LatLon[] | null;
   draftSimplified: LatLon[] | null;
+  collisionOverlay?: TouchCollisionMapOverlay | null;
   onBearingChange: (bearingDeg: number) => void;
   onTapAdd: (lat: number, lon: number) => void;
   onSelectWaypoint: (seq: number) => void;
@@ -150,6 +175,12 @@ function ensureOverlayLayers(map: maplibregl.Map): void {
   if (!map.getSource('touch-draft-route')) {
     map.addSource('touch-draft-route', { type: 'geojson', data: EMPTY_FC });
   }
+  if (!map.getSource('touch-check-safe')) {
+    map.addSource('touch-check-safe', { type: 'geojson', data: EMPTY_FC });
+  }
+  if (!map.getSource('touch-check-hazard')) {
+    map.addSource('touch-check-hazard', { type: 'geojson', data: EMPTY_FC });
+  }
 
   if (!map.getLayer('touch-mission-rtl-line')) {
     map.addLayer({
@@ -194,6 +225,50 @@ function ensureOverlayLayers(map: maplibregl.Map): void {
     });
   }
 
+  if (!map.getLayer('touch-check-safe-line')) {
+    map.addLayer({
+      id: 'touch-check-safe-line',
+      type: 'line',
+      source: 'touch-check-safe',
+      layout: { 'line-cap': 'round', 'line-join': 'round' },
+      paint: {
+        'line-color': '#10b981',
+        'line-width': 5.5,
+        'line-opacity': 0.96,
+      },
+    });
+  }
+
+  if (!map.getLayer('touch-check-hazard-line')) {
+    map.addLayer({
+      id: 'touch-check-hazard-line',
+      type: 'line',
+      source: 'touch-check-hazard',
+      filter: ['==', ['geometry-type'], 'LineString'],
+      layout: { 'line-cap': 'round', 'line-join': 'round' },
+      paint: {
+        'line-color': '#ef4444',
+        'line-width': 7,
+        'line-opacity': 1,
+      },
+    });
+  }
+
+  if (!map.getLayer('touch-check-hazard-points')) {
+    map.addLayer({
+      id: 'touch-check-hazard-points',
+      type: 'circle',
+      source: 'touch-check-hazard',
+      filter: ['==', ['geometry-type'], 'Point'],
+      paint: {
+        'circle-radius': 6,
+        'circle-color': '#ef4444',
+        'circle-stroke-color': '#ffffff',
+        'circle-stroke-width': 2,
+      },
+    });
+  }
+
   if (!map.getLayer('touch-draft-line')) {
     map.addLayer({
       id: 'touch-draft-line',
@@ -226,7 +301,13 @@ function ensureOverlayLayers(map: maplibregl.Map): void {
   }
 }
 
-function pinBadgeStyle(cmd: number, isSelected: boolean, isCurrent: boolean): { bg: string; ring: string; tag?: string } {
+function pinBadgeStyle(
+  cmd: number,
+  isSelected: boolean,
+  isCurrent: boolean,
+  isProblem = false,
+): { bg: string; ring: string; tag?: string } {
+  if (isProblem) return { bg: '#dc2626', ring: 'rgba(239, 68, 68, 0.7)', tag: '!' }; // i18n-exempt
   if (isCurrent) return { bg: '#f97316', ring: 'rgba(249, 115, 22, 0.45)' };
   if (isSelected) return { bg: '#3b82f6', ring: 'rgba(59, 130, 246, 0.5)' };
   switch (cmd) {
@@ -255,6 +336,7 @@ export const TouchMissionMap = forwardRef<TouchMissionMapHandle, TouchMissionMap
       layerKey,
       draftStroke,
       draftSimplified,
+      collisionOverlay = null,
       onBearingChange,
       onTapAdd,
       onSelectWaypoint,
@@ -273,6 +355,9 @@ export const TouchMissionMap = forwardRef<TouchMissionMapHandle, TouchMissionMap
     const pinElsRef = useRef<Map<number, HTMLButtonElement>>(new Map());
     const homeElRef = useRef<HTMLDivElement | null>(null);
     const vehicleElRef = useRef<HTMLDivElement | null>(null);
+    const probeElRef = useRef<HTMLDivElement | null>(null);
+    const collisionOverlayRef = useRef(collisionOverlay);
+    collisionOverlayRef.current = collisionOverlay;
 
     const [dragPreview, setDragPreview] = useState<{
       seq: number;
@@ -360,6 +445,12 @@ export const TouchMissionMap = forwardRef<TouchMissionMapHandle, TouchMissionMap
         const p = map.project([vehiclePosRef.current.lon, vehiclePosRef.current.lat]);
         vehicleElRef.current.style.transform = `translate3d(${p.x - 20}px, ${p.y - 20}px, 0) rotate(${vehicleHeadingRef.current}deg)`;
       }
+
+      const probe = collisionOverlayRef.current?.probe;
+      if (probeElRef.current && probe) {
+        const p = map.project([probe.lon, probe.lat]);
+        probeElRef.current.style.transform = `translate3d(${p.x}px, ${p.y}px, 0)`;
+      }
     }, []);
 
     // Push route & draft GeoJSON updates to MapLibre sources
@@ -436,6 +527,52 @@ export const TouchMissionMap = forwardRef<TouchMissionMapHandle, TouchMissionMap
           draftSrc.setData({ type: 'FeatureCollection', features });
         } else {
           draftSrc.setData(EMPTY_FC);
+        }
+      }
+
+      const ov = collisionOverlayRef.current;
+      const safeSrc = map.getSource('touch-check-safe') as maplibregl.GeoJSONSource | undefined;
+      if (safeSrc) {
+        if (ov && ov.checkedCoords.length >= 2) {
+          safeSrc.setData({
+            type: 'FeatureCollection',
+            features: [
+              {
+                type: 'Feature',
+                properties: {},
+                geometry: { type: 'LineString', coordinates: ov.checkedCoords },
+              },
+            ],
+          });
+        } else {
+          safeSrc.setData(EMPTY_FC);
+        }
+      }
+
+      const hazardSrc = map.getSource('touch-check-hazard') as maplibregl.GeoJSONSource | undefined;
+      if (hazardSrc) {
+        if (ov && (ov.hazardSegments.length > 0 || ov.hazardPoints.length > 0)) {
+          const features: GeoJSON.Feature[] = [
+            ...ov.hazardSegments
+              .filter((seg) => seg.length >= 2)
+              .map(
+                (seg): GeoJSON.Feature => ({
+                  type: 'Feature',
+                  properties: {},
+                  geometry: { type: 'LineString', coordinates: seg },
+                }),
+              ),
+            ...ov.hazardPoints.map(
+              (pt): GeoJSON.Feature => ({
+                type: 'Feature',
+                properties: {},
+                geometry: { type: 'Point', coordinates: pt },
+              }),
+            ),
+          ];
+          hazardSrc.setData({ type: 'FeatureCollection', features });
+        } else {
+          hazardSrc.setData(EMPTY_FC);
         }
       }
     }, [draftStroke, draftSimplified, hasRtlTail]);
@@ -690,12 +827,12 @@ export const TouchMissionMap = forwardRef<TouchMissionMapHandle, TouchMissionMap
       map.setStyle(buildTouchMapStyle(layerKey));
     }, [layerKey]);
 
-    // Sync GeoJSON & DOM pins when mission items, home, selection, or draft change
+    // Sync GeoJSON & DOM pins when mission items, home, selection, draft, or collision overlay change
     useEffect(() => {
       if (!mapReady) return;
       syncGeoJson();
       syncDomMarkers();
-    }, [mapReady, items, homePosition, vehiclePos, vfrHud.heading, draftStroke, draftSimplified, dragPreview, syncGeoJson, syncDomMarkers]);
+    }, [mapReady, items, homePosition, vehiclePos, vfrHud.heading, draftStroke, draftSimplified, dragPreview, collisionOverlay, syncGeoJson, syncDomMarkers]);
 
     // Imperative methods for thumb rail controls
     useImperativeHandle(
@@ -743,6 +880,11 @@ export const TouchMissionMap = forwardRef<TouchMissionMapHandle, TouchMissionMap
           if (target) {
             map.flyTo({ center: [target.lon, target.lat], zoom: Math.max(map.getZoom(), 16), duration: 500 });
           }
+        },
+        focusPoint: (lat: number, lon: number, minZoom = 16) => {
+          const map = mapRef.current;
+          if (!map) return;
+          map.flyTo({ center: [lon, lat], zoom: Math.max(map.getZoom(), minZoom), duration: 550 });
         },
         getCenter: () => {
           const map = mapRef.current;
@@ -1019,7 +1161,10 @@ export const TouchMissionMap = forwardRef<TouchMissionMapHandle, TouchMissionMap
             const num = displayNumBySeq.get(wp.seq) ?? wp.seq + 1;
             const isSelected = wp.seq === selectedSeq;
             const isCurrent = wp.seq === currentSeq;
-            const style = pinBadgeStyle(wp.command, isSelected, isCurrent);
+            const isActiveProblem = collisionOverlay?.activeProblemSeq === wp.seq;
+            const isProblem =
+              isActiveProblem || (collisionOverlay?.problemSeqs.includes(wp.seq) ?? false);
+            const style = pinBadgeStyle(wp.command, isSelected, isCurrent, isProblem);
             return (
               <button
                 key={wp.seq}
@@ -1034,13 +1179,16 @@ export const TouchMissionMap = forwardRef<TouchMissionMapHandle, TouchMissionMap
                 className="pointer-events-auto absolute top-0 left-0 w-12 h-12 flex items-center justify-center focus:outline-none"
                 aria-label={s.dragWaypointLabel(num)}
               >
+                {isActiveProblem && (
+                  <span className="pointer-events-none absolute w-12 h-12 rounded-full bg-rose-500/45 animate-ping" />
+                )}
                 <span
-                  className={`w-[34px] h-[34px] rounded-full flex items-center justify-center text-xs font-bold text-white border-2 transition-transform shadow-lg ${
-                    isSelected ? 'scale-110 border-white' : 'border-white/90'
+                  className={`relative w-[34px] h-[34px] rounded-full flex items-center justify-center text-xs font-bold text-white border-2 transition-transform shadow-lg ${
+                    isSelected || isActiveProblem ? 'scale-110 border-white' : 'border-white/90'
                   }`}
                   style={{
                     backgroundColor: style.bg,
-                    boxShadow: `0 0 0 ${isSelected ? 5 : 2}px ${style.ring}, 0 4px 10px rgba(0,0,0,0.45)`,
+                    boxShadow: `0 0 0 ${isSelected || isActiveProblem ? 5 : 2}px ${style.ring}, 0 4px 10px rgba(0,0,0,0.45)`,
                   }}
                 >
                   {style.tag ? `${num}${style.tag}` : num}
@@ -1048,6 +1196,60 @@ export const TouchMissionMap = forwardRef<TouchMissionMapHandle, TouchMissionMap
               </button>
             );
           })}
+
+          {/* On-route 3D collision scanner probe & live progress badge */}
+          {collisionOverlay?.probe && (
+            <div
+              ref={probeElRef}
+              className="pointer-events-none absolute top-0 left-0 z-20"
+            >
+              {/* Centered glowing scanner dot directly on the route line */}
+              <div className="relative -translate-x-1/2 -translate-y-1/2 flex items-center justify-center">
+                <span
+                  className={`absolute w-9 h-9 rounded-full animate-ping ${
+                    collisionOverlay.probe.isHazard ? 'bg-rose-500/55' : 'bg-emerald-400/50'
+                  }`}
+                />
+                <span
+                  className={`relative w-4 h-4 rounded-full border-2 border-white shadow-lg ${
+                    collisionOverlay.probe.isHazard
+                      ? 'bg-rose-500 shadow-rose-500/70'
+                      : 'bg-emerald-400 shadow-emerald-400/70'
+                  }`}
+                />
+              </div>
+
+              {/* Floating route-progress pill right above the scanner probe */}
+              <div className="absolute left-0 -top-11 -translate-x-1/2 flex flex-col items-center">
+                <div
+                  className={`px-2.5 py-1 rounded-full border backdrop-blur-md shadow-xl text-[11px] font-bold whitespace-nowrap flex items-center gap-1.5 ${
+                    collisionOverlay.probe.isHazard
+                      ? 'bg-rose-950/95 border-rose-400 text-rose-100'
+                      : 'bg-slate-950/90 border-emerald-400/70 text-emerald-100'
+                  }`}
+                >
+                  <span>{collisionOverlay.probe.legLabel}</span>
+                  <span className="tabular-nums opacity-90">
+                    {/* i18n-exempt */}
+                    {`${collisionOverlay.probe.progressPct}%`}
+                  </span>
+                  {collisionOverlay.probe.clearanceText && (
+                    <>
+                      <span className="opacity-40">·</span>
+                      <span className={collisionOverlay.probe.isHazard ? 'text-rose-200' : 'text-emerald-300'}>
+                        {collisionOverlay.probe.clearanceText}
+                      </span>
+                    </>
+                  )}
+                </div>
+                <div
+                  className={`w-0.5 h-3 ${
+                    collisionOverlay.probe.isHazard ? 'bg-rose-400' : 'bg-emerald-400'
+                  }`}
+                />
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Anti-occlusion floating callout while dragging a waypoint (-56px above fingertip) */}

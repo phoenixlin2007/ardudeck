@@ -14,17 +14,24 @@ interface PersistedPrefs {
   defaultAltitudeM: number;
   useSplineForDraw: boolean;
   drawDensity: DrawDensity;
+  safetyMarginM: number;
 }
 
 const DEFAULT_PREFS: PersistedPrefs = {
   defaultAltitudeM: 30,
   useSplineForDraw: false,
   drawDensity: 'balanced',
+  safetyMarginM: 15,
 };
 
 function clampAltitude(alt: number): number {
   if (!Number.isFinite(alt)) return DEFAULT_PREFS.defaultAltitudeM;
   return Math.max(5, Math.min(500, Math.round(alt)));
+}
+
+function clampSafetyMarginM(margin: number): number {
+  if (!Number.isFinite(margin)) return DEFAULT_PREFS.safetyMarginM;
+  return Math.max(5, Math.min(150, Math.round(margin)));
 }
 
 function loadPrefs(): PersistedPrefs {
@@ -44,6 +51,9 @@ function loadPrefs(): PersistedPrefs {
         ? parsed.useSplineForDraw
         : DEFAULT_PREFS.useSplineForDraw,
       drawDensity: density,
+      safetyMarginM: typeof parsed.safetyMarginM === 'number'
+        ? clampSafetyMarginM(parsed.safetyMarginM)
+        : DEFAULT_PREFS.safetyMarginM,
     };
   } catch {
     return DEFAULT_PREFS;
@@ -71,6 +81,7 @@ interface TouchMissionStore extends PersistedPrefs {
   setDefaultAltitudeM: (alt: number) => void;
   setUseSplineForDraw: (useSpline: boolean) => void;
   setDrawDensity: (density: DrawDensity) => void;
+  setSafetyMarginM: (marginM: number) => void;
   setDraftStroke: (pts: LatLonPoint[] | null) => void;
 }
 
@@ -96,6 +107,7 @@ export const useTouchMissionStore = create<TouchMissionStore>((set, get) => ({
       defaultAltitudeM: clamped,
       useSplineForDraw: s.useSplineForDraw,
       drawDensity: s.drawDensity,
+      safetyMarginM: s.safetyMarginM,
     });
   },
 
@@ -106,6 +118,7 @@ export const useTouchMissionStore = create<TouchMissionStore>((set, get) => ({
       defaultAltitudeM: s.defaultAltitudeM,
       useSplineForDraw,
       drawDensity: s.drawDensity,
+      safetyMarginM: s.safetyMarginM,
     });
   },
 
@@ -116,6 +129,19 @@ export const useTouchMissionStore = create<TouchMissionStore>((set, get) => ({
       defaultAltitudeM: s.defaultAltitudeM,
       useSplineForDraw: s.useSplineForDraw,
       drawDensity,
+      safetyMarginM: s.safetyMarginM,
+    });
+  },
+
+  setSafetyMarginM: (marginM) => {
+    const clamped = clampSafetyMarginM(marginM);
+    set({ safetyMarginM: clamped });
+    const s = get();
+    savePrefs({
+      defaultAltitudeM: s.defaultAltitudeM,
+      useSplineForDraw: s.useSplineForDraw,
+      drawDensity: s.drawDensity,
+      safetyMarginM: clamped,
     });
   },
 
