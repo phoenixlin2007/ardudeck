@@ -1,0 +1,369 @@
+/**
+ * Zustand store for XREAL Air 2 Pro AR glasses state & 3D stereo settings.
+ *
+ * Performance note:
+ *   High-frequency head pose updates (60-1000 Hz) write directly to the
+ *   module-level mutable `xrealHeadPoseRef` without calling Zustand `set()`.
+ *   The Three.js render loop in `sim-world-scene.ts` reads `xrealHeadPoseRef`
+ *   every frame with zero React re-renders or GC churn.
+ */
+
+import { create } from 'zustand';
+import type { SimHeadTrackMode, SimStereoMode } from '../../shared/xreal-types';
+import { openTrackEulerToQuaternion, type HeadQuaternion } from '../ar/madgwick-ahrs';
+import type { XrealDisplayMode } from '../ar/xreal-protocol';
+import { XrealWebHidClient } from '../ar/xreal-webhid';
+
+export type XrealSource = 'off' | 'webhid' | 'opentrack';
+
+/**
+ * Mutable head pose ref read directly inside Three.js animation loop.
+ * Avoids triggering React renders at IMU/OpenTrack frequencies.
+ */
+export const xrealHeadPoseRef = {
+  x: 0,
+  y: 0,
+  z: 0,
+  w: 1,
+  active: false,
+  yawDeg: 0,
+  pitchDeg: 0,
+  rollDeg: 0,
+};
+
+const STORAGE_KEY = 'ardudeck-xreal-settings';
+
+interface PersistedXrealSettings {
+  stereoMode: SimStereoMode;
+  eyeSepM: number;
+  headTrackMode: SimHeadTrackMode;
+}
+
+const DEFAULT_SETTINGS: PersistedXrealSettings = {
+  stereoMode: 'off',
+  eyeSepM: 0.25,
+  headTrackMode: 'horizon-lock',
+};
+
+function loadPersisted(): PersistedXrealSettings {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return DEFAULT_SETTINGS;
+    const parsed = JSON.parse(raw) as Partial<PersistedXrealSettings>;
+    return {
+      stereoMode:
+        parsed.stereoMode === 'sbs-full' || parsed.stereoMode === 'sbs-half' || parsed.stereoMode === 'off'
+          ? parsed.stereoMode
+          : DEFAULT_SETTINGS.stereoMode,
+      eyeSepM:
+        typeof parsed.eyeSepM === 'number' && Number.isFinite(parsed.eyeSepM)
+          ? Math.max(0.06, Math.min(1.5, parsed.eyeSepM))
+          : DEFAULT_SETTINGS.eyeSepM,
+      headTrackMode:
+        parsed.headTrackMode === 'full-bank' || parsed.headTrackMode === 'horizon-lock'
+          ? parsed.headTrackMode
+          : DEFAULT_SETTINGS.headTrackMode,
+    };
+  } catch {
+    return DEFAULT_SETTINGS;
+  }
+}
+
+function savePersisted(settings: PersistedXrealSettings): void {
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(settings));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export interface XrealStoreState {
+  source: XrealSource;
+  connected: boolean;
+  connecting: boolean;
+  deviceName: string;
+  sampleHz: number;
+  calibrated: boolean;
+  error: string | null;
+
+  // Low-frequency telemetry readout for UI badge (~6 Hz)
+  yawDeg: number;
+  pitchDeg: number;
+  rollDeg: number;
+
+  // Persisted 3D & head-tracking preferences
+  stereoMode: SimStereoMode;
+  eyeSepM: number;
+  headTrackMode: SimHeadTrackMode;
+
+  connectWebHid: () => Promise<void>;
+  startOpenTrack: (port?: number) => Promise<void>;
+  disconnect: () => Promise<void>;
+  recenter: () => void;
+  setGlassesDisplayMode: (mode: XrealDisplayMode) => Promise<void>;
+  setStereoMode: (mode: SimStereoMode) => void;
+  setEyeSepM: (eyeSepM: number) => void;
+  setHeadTrackMode: (mode: SimHeadTrackMode) => void;
+}
+
+// Singleton WebHID client & OpenTrack subscription outside React state
+let webHidClient: XrealWebHidClient | null = null;
+let openTrackUnsub: (() => void) | null = null;
+let openTrackRefYaw = 0;
+let openTrackRefPitch = 0;
+let openTrackRefRoll = 0;
+let openTrackLastYaw = 0;
+let openTrackLastPitch = 0;
+let openTrackLastRoll = 0;
+let openTrackCount = 0;
+let openTrackStatsMs = 0;
+const scratchQuat: HeadQuaternion = { x: 0, y: 0, z: 0, w: 1 };
+
+function clearHeadPoseRef(): void {
+  xrealHeadPoseRef.x = 0;
+  xrealHeadPoseRef.y = 0;
+  xrealHeadPoseRef.z = 0;
+  xrealHeadPoseRef.w = 1;
+  xrealHeadPoseRef.active = false;
+  xrealHeadPoseRef.yawDeg = 0;
+  xrealHeadPoseRef.pitchDeg = 0;
+  xrealHeadPoseRef.rollDeg = 0;
+}
+
+const initial = loadPersisted();
+
+export const useXrealStore = create<XrealStoreState>((set, get) => ({
+  source: 'off',
+  connected: false,
+  connecting: false,
+  deviceName: '',
+  sampleHz: 0,
+  calibrated: false,
+  error: null,
+  yawDeg: 0,
+  pitchDeg: 0,
+  rollDeg: 0,
+
+  stereoMode: initial.stereoMode,
+  eyeSepM: initial.eyeSepM,
+  headTrackMode: initial.headTrackMode,
+
+  connectWebHid: async () => {
+    set({ connecting: true, error: null });
+    try {
+      await get().disconnect();
+      const client = new XrealWebHidClient({
+        onPose: (q) => {
+          xrealHeadPoseRef.x = q.x;
+          xrealHeadPoseRef.y = q.y;
+          xrealHeadPoseRef.z = q.z;
+          xrealHeadPoseRef.w = q.w;
+          xrealHeadPoseRef.active = true;
+        },
+        onStats: ({ sampleHz, euler, calibrated }) => {
+          xrealHeadPoseRef.yawDeg = euler.yawDeg;
+          xrealHeadPoseRef.pitchDeg = euler.pitchDeg;
+          xrealHeadPoseRef.rollDeg = euler.rollDeg;
+          set({
+            sampleHz,
+            calibrated,
+            yawDeg: Math.round(euler.yawDeg),
+            pitchDeg: Math.round(euler.pitchDeg),
+            rollDeg: Math.round(euler.rollDeg),
+          });
+        },
+        onDisconnected: () => {
+          clearHeadPoseRef();
+          set({ source: 'off', connected: false, sampleHz: 0 });
+        },
+      });
+      const res = await client.connect();
+      webHidClient = client;
+      set({
+        source: 'webhid',
+        connected: true,
+        connecting: false,
+        deviceName: res.deviceName,
+        calibrated: false,
+        error: null,
+      });
+    } catch (err) {
+      clearHeadPoseRef();
+      set({
+        source: 'off',
+        connected: false,
+        connecting: false,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  },
+
+  startOpenTrack: async (port = 4242) => {
+    set({ connecting: true, error: null });
+    try {
+      await get().disconnect();
+      const api = window.electronAPI;
+      if (!api?.xrealOpenTrackStart || !api?.onXrealHeadPose) {
+        throw new Error('OpenTrack IPC not available'); // i18n-exempt
+      }
+      const status = await api.xrealOpenTrackStart(port);
+      if (!status.running) {
+        throw new Error(status.error || 'Failed to start OpenTrack UDP receiver'); // i18n-exempt
+      }
+
+      openTrackRefYaw = 0;
+      openTrackRefPitch = 0;
+      openTrackRefRoll = 0;
+      openTrackCount = 0;
+      openTrackStatsMs = performance.now();
+
+      openTrackUnsub = api.onXrealHeadPose((pose) => {
+        openTrackLastYaw = pose.yawDeg;
+        openTrackLastPitch = pose.pitchDeg;
+        openTrackLastRoll = pose.rollDeg;
+
+        const relYaw = pose.yawDeg - openTrackRefYaw;
+        const relPitch = pose.pitchDeg - openTrackRefPitch;
+        const relRoll = pose.rollDeg - openTrackRefRoll;
+
+        openTrackEulerToQuaternion(relYaw, relPitch, relRoll, scratchQuat);
+        xrealHeadPoseRef.x = scratchQuat.x;
+        xrealHeadPoseRef.y = scratchQuat.y;
+        xrealHeadPoseRef.z = scratchQuat.z;
+        xrealHeadPoseRef.w = scratchQuat.w;
+        xrealHeadPoseRef.active = true;
+        xrealHeadPoseRef.yawDeg = relYaw;
+        xrealHeadPoseRef.pitchDeg = relPitch;
+        xrealHeadPoseRef.rollDeg = relRoll;
+
+        openTrackCount++;
+        const now = performance.now();
+        const elapsed = now - openTrackStatsMs;
+        if (elapsed >= 150) {
+          const hz = Math.round((openTrackCount * 1000) / elapsed);
+          openTrackCount = 0;
+          openTrackStatsMs = now;
+          set({
+            sampleHz: hz,
+            yawDeg: Math.round(relYaw),
+            pitchDeg: Math.round(relPitch),
+            rollDeg: Math.round(relRoll),
+          });
+        }
+      });
+
+      set({
+        source: 'opentrack',
+        connected: true,
+        connecting: false,
+        deviceName: `OpenTrack UDP :${status.port}`,
+        calibrated: true,
+        error: null,
+      });
+    } catch (err) {
+      clearHeadPoseRef();
+      set({
+        source: 'off',
+        connected: false,
+        connecting: false,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  },
+
+  disconnect: async () => {
+    if (webHidClient) {
+      const c = webHidClient;
+      webHidClient = null;
+      await c.disconnect();
+    }
+    if (openTrackUnsub) {
+      openTrackUnsub();
+      openTrackUnsub = null;
+      await window.electronAPI?.xrealOpenTrackStop?.().catch(() => undefined);
+    }
+    clearHeadPoseRef();
+    set({
+      source: 'off',
+      connected: false,
+      connecting: false,
+      deviceName: '',
+      sampleHz: 0,
+      calibrated: false,
+      yawDeg: 0,
+      pitchDeg: 0,
+      rollDeg: 0,
+      error: null,
+    });
+  },
+
+  recenter: () => {
+    const src = get().source;
+    if (src === 'webhid' && webHidClient) {
+      webHidClient.recenter();
+    } else if (src === 'opentrack') {
+      openTrackRefYaw = openTrackLastYaw;
+      openTrackRefPitch = openTrackLastPitch;
+      openTrackRefRoll = openTrackLastRoll;
+      xrealHeadPoseRef.x = 0;
+      xrealHeadPoseRef.y = 0;
+      xrealHeadPoseRef.z = 0;
+      xrealHeadPoseRef.w = 1;
+      set({ yawDeg: 0, pitchDeg: 0, rollDeg: 0 });
+    }
+  },
+
+  setGlassesDisplayMode: async (mode: XrealDisplayMode) => {
+    if (!webHidClient) {
+      set({ error: 'Connect XREAL glasses via WebHID first' }); // i18n-exempt
+      return;
+    }
+    try {
+      await webHidClient.setDisplayMode(mode);
+      // Automatically align renderer stereo mode with requested glasses mode
+      if (mode === '2d-60') {
+        get().setStereoMode('off');
+      } else if (mode === 'sbs-half-60') {
+        get().setStereoMode('sbs-half');
+      } else {
+        get().setStereoMode('sbs-full');
+      }
+      set({ error: null });
+    } catch (err) {
+      set({ error: err instanceof Error ? err.message : String(err) });
+    }
+  },
+
+  setStereoMode: (stereoMode: SimStereoMode) => {
+    set({ stereoMode });
+    const s = get();
+    savePersisted({ stereoMode, eyeSepM: s.eyeSepM, headTrackMode: s.headTrackMode });
+  },
+
+  setEyeSepM: (raw: number) => {
+    const eyeSepM = Math.max(0.06, Math.min(1.5, Math.round(raw * 100) / 100));
+    set({ eyeSepM });
+    const s = get();
+    savePersisted({ stereoMode: s.stereoMode, eyeSepM, headTrackMode: s.headTrackMode });
+  },
+
+  setHeadTrackMode: (headTrackMode: SimHeadTrackMode) => {
+    set({ headTrackMode });
+    const s = get();
+    savePersisted({ stereoMode: s.stereoMode, eyeSepM: s.eyeSepM, headTrackMode });
+  },
+}));
+
+// Keep persisted 3D/head-tracking settings synced across main & detached AR windows
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', (ev) => {
+    if (ev.key === STORAGE_KEY) {
+      const next = loadPersisted();
+      useXrealStore.setState({
+        stereoMode: next.stereoMode,
+        eyeSepM: next.eyeSepM,
+        headTrackMode: next.headTrackMode,
+      });
+    }
+  });
+}

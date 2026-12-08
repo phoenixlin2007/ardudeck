@@ -1074,6 +1074,13 @@ export const IPC_CHANNELS = {
   TOUCH_LAN_PUSH_STATE: 'touch-lan:push-state',
   TOUCH_LAN_PUSH_RESULT: 'touch-lan:push-result',
   TOUCH_LAN_COMMAND: 'touch-lan:command',
+
+  // XREAL AR glasses: external display discovery, AR fullscreen pop-out, OpenTrack UDP fallback
+  DISPLAY_LIST: 'display:list',
+  WINDOW_OPEN_AR_DISPLAY: 'window:open-ar-display',
+  XREAL_OPENTRACK_START: 'xreal:opentrack-start',
+  XREAL_OPENTRACK_STOP: 'xreal:opentrack-stop',
+  XREAL_HEAD_POSE: 'xreal:head-pose',
 } as const;
 
 export type IpcChannels = typeof IPC_CHANNELS[keyof typeof IPC_CHANNELS];

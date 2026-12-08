@@ -21,6 +21,7 @@ import type {
   WorkspaceStoreSchema,
 } from '../shared/window-types.js';
 import { IPC_CHANNELS } from '../shared/ipc-channels.js';
+import type { ArDisplayInfo, OpenArDisplayRequest, OpenArDisplayResult } from '../shared/xreal-types.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -295,6 +296,138 @@ export function openDetachedWindow(req: OpenDetachedRequest): string {
   return id;
 }
 
+export function listDisplays(): ArDisplayInfo[] {
+  const primaryId = screen.getPrimaryDisplay().id;
+  return screen.getAllDisplays().map((d, idx) => {
+    const scale = d.scaleFactor || 1;
+    const physW = Math.round(d.bounds.width * scale);
+    const physH = Math.round(d.bounds.height * scale);
+    const aspect = physW / Math.max(1, physH);
+    // XREAL Full-SBS is 3840x1080 (32:9, aspect ~3.56). Checking physical pixels
+    // handles macOS HiDPI scaling (e.g. 1920x540 @ 2x) while aspect >= 3.2 avoids
+    // misclassifying standard 16:9 4K monitors (3840x2160).
+    const isLikelyArSbs = physW >= 3840 && physH >= 1080 && aspect >= 3.2;
+    return {
+      id: d.id,
+      label: d.label || `Display ${idx + 1}`,
+      bounds: { x: d.bounds.x, y: d.bounds.y, width: d.bounds.width, height: d.bounds.height },
+      scaleFactor: scale,
+      isPrimary: d.id === primaryId,
+      isLikelyArSbs,
+    };
+  });
+}
+
+/**
+ * Open (or relaunch) the 3D Sim World window fullscreen on an external AR
+ * display (e.g. XREAL Air 2 Pro in 3840x1080 Full-SBS mode).
+ *
+ * Not persisted into workspaceStore.detachedWindows so unplugging the glasses
+ * never leaves an orphaned fullscreen window on next app launch.
+ */
+export function openArDisplayWindow(req: OpenArDisplayRequest = {}): OpenArDisplayResult {
+  const displays = listDisplays();
+  const target =
+    (req.displayId !== undefined ? displays.find((d) => d.id === req.displayId) : undefined) ??
+    displays.find((d) => d.isLikelyArSbs && !d.isPrimary) ??
+    displays.find((d) => d.isLikelyArSbs) ??
+    displays.find((d) => !d.isPrimary) ??
+    displays[0]!;
+
+  // Close any existing detached sim-world so we don't run two heavy WebGL scenes.
+  const id = buildWindowId('sim-world');
+  const existing = detached.get(id);
+  if (existing && !existing.win.isDestroyed()) {
+    existing.win.close();
+  }
+
+  const preload = preloadPath();
+  const win = new BrowserWindow({
+    x: target.bounds.x,
+    y: target.bounds.y,
+    width: target.bounds.width,
+    height: target.bounds.height,
+    minWidth: 320,
+    minHeight: 240,
+    show: false,
+    frame: false,
+    autoHideMenuBar: true,
+    title: req.title ?? 'ArduDeck 3D AR FPV',
+    backgroundColor: '#000000',
+    webPreferences: {
+      preload,
+      sandbox: false,
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  });
+
+  const props: Record<string, unknown> = {
+    arFullscreen: true,
+    initialCameraMode: req.cameraMode ?? 'fpv',
+    initialStereoMode: req.stereoMode ?? (target.isLikelyArSbs ? 'sbs-full' : 'sbs-half'),
+  };
+
+  const params = new URLSearchParams();
+  params.set('detached', '1');
+  params.set('componentId', 'sim-world');
+  params.set('title', req.title ?? 'ArduDeck 3D AR FPV');
+  params.set('props', JSON.stringify(props));
+
+  loadRendererRoute(win, params);
+
+  win.once('ready-to-show', () => {
+    if (win.isDestroyed()) return;
+    win.setBounds(target.bounds);
+    win.show();
+    // On macOS, simple fullscreen avoids Mission Control Spaces animation and
+    // keeps the primary MacBook screen active for GCS even when "Displays have
+    // separate Spaces" is turned off.
+    if (process.platform === 'darwin') {
+      win.setSimpleFullScreen(true);
+    } else {
+      win.setFullScreen(true);
+    }
+  });
+
+  win.webContents.on('render-process-gone', (_event, details) => {
+    console.error(`[WindowManager] AR window "${id}" renderer exited: reason=${details.reason} exitCode=${details.exitCode}`);
+    detached.delete(id);
+    if (!win.isDestroyed()) win.destroy();
+    if (isWindowSendable(mainWindow)) {
+      mainWindow.webContents.send(IPC_CHANNELS.WINDOW_DETACHED_CLOSED, id);
+    }
+  });
+
+  const reg: RegisteredWindow = {
+    id,
+    componentId: 'sim-world',
+    title: req.title ?? 'ArduDeck 3D AR FPV',
+    props,
+    win,
+  };
+  detached.set(id, reg);
+
+  win.on('closed', () => {
+    detached.delete(id);
+    if (isWindowSendable(mainWindow)) {
+      mainWindow.webContents.send(IPC_CHANNELS.WINDOW_DETACHED_CLOSED, id);
+    }
+  });
+
+  if (isWindowSendable(mainWindow)) {
+    mainWindow.webContents.send(IPC_CHANNELS.WINDOW_DETACHED_OPENED, {
+      id,
+      componentId: 'sim-world',
+      title: reg.title,
+      bounds: target.bounds,
+      props,
+    } satisfies DetachedWindowInfo);
+  }
+
+  return { windowId: id, display: target };
+}
+
 export function closeDetachedWindow(id: string): void {
   const reg = detached.get(id);
   if (reg && !reg.win.isDestroyed()) reg.win.close();
@@ -433,5 +566,13 @@ export function setupWindowManagerIpc(): void {
     const win = BrowserWindow.fromWebContents(event.sender);
     if (!win || win.isDestroyed()) return false;
     return win.isAlwaysOnTop();
+  });
+
+  // External AR display discovery & fullscreen launch (XREAL Air 2 Pro)
+  ipcMain.handle(IPC_CHANNELS.DISPLAY_LIST, async () => {
+    return listDisplays();
+  });
+  ipcMain.handle(IPC_CHANNELS.WINDOW_OPEN_AR_DISPLAY, async (_, req?: OpenArDisplayRequest) => {
+    return openArDisplayWindow(req);
   });
 }

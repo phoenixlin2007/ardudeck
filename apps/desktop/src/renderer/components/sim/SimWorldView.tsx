@@ -13,7 +13,9 @@ import { useTranslation } from 'react-i18next';
 import { useSimStateStore, type SimStateMessage } from '../../stores/sim-state-store';
 import { useTelemetryStore } from '../../stores/telemetry-store';
 import { useSmoothTelemetry } from '../../perf/render-governor';
-import { createSimWorldScene, type SimWorldScene, type SimCameraMode, type SimVehicleFrame, type SimObstacle, type SimWaypoint } from './sim-world-scene';
+import { createSimWorldScene, type SimWorldScene, type SimCameraMode, type SimVehicleFrame, type SimObstacle, type SimWaypoint, type SimStereoMode } from './sim-world-scene';
+import { SimArGlassesControl } from './SimArGlassesControl';
+import { useXrealStore, xrealHeadPoseRef } from '../../stores/xreal-store';
 import { FlightControlPanel } from '../panels/FlightControlPanel';
 import ObstaclePanel from './ObstaclePanel';
 import SimTestPanel from './SimTestPanel';
@@ -227,7 +229,17 @@ function copterFrameClass(model: string | undefined, vehicleType: string): { fra
   return undefined;
 }
 
-export default function SimWorldView() {
+export interface SimWorldViewProps {
+  arFullscreen?: boolean;
+  initialCameraMode?: SimCameraMode;
+  initialStereoMode?: SimStereoMode;
+}
+
+export default function SimWorldView({
+  arFullscreen = false,
+  initialCameraMode,
+  initialStereoMode,
+}: SimWorldViewProps = {}) {
   const { t } = useTranslation();
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -265,7 +277,40 @@ export default function SimWorldView() {
   // Keep telemetry store flushes unthrottled while the 3D world is open.
   useSmoothTelemetry();
 
-  const [cameraMode, setCameraMode] = useState<SimCameraMode>('orbit');
+  const [cameraMode, setCameraMode] = useState<SimCameraMode>(initialCameraMode ?? 'orbit');
+  const stereoMode = useXrealStore((s) => s.stereoMode);
+  const eyeSepM = useXrealStore((s) => s.eyeSepM);
+  const headTrackMode = useXrealStore((s) => s.headTrackMode);
+  const headTrackModeRef = useRef(headTrackMode);
+  headTrackModeRef.current = headTrackMode;
+  const [arToolbarVisible, setArToolbarVisible] = useState(!arFullscreen);
+  const [arMenuOpen, setArMenuOpen] = useState(false);
+
+  // Apply initial stereo mode when launched via "Project to AR Display"
+  useEffect(() => {
+    if (initialStereoMode) {
+      useXrealStore.getState().setStereoMode(initialStereoMode);
+    }
+  }, [initialStereoMode]);
+
+  // Keyboard shortcuts: R = recenter AR head pose, Esc = exit AR fullscreen
+  useEffect(() => {
+    const onKeyDown = (ev: KeyboardEvent) => {
+      const target = ev.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
+        return;
+      }
+      if (ev.key === 'r' || ev.key === 'R') {
+        if (useXrealStore.getState().connected) {
+          useXrealStore.getState().recenter();
+        }
+      } else if (ev.key === 'Escape' && arFullscreen) {
+        window.close();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [arFullscreen]);
   const [showTerrain, setShowTerrain] = useState(false);
   const satellite = useCameraStore((s) => s.svtSatellite);
   const imagery = useCameraStore((s) => validImagery(s.svtImagery));
@@ -726,6 +771,10 @@ export default function SimWorldView() {
         if (out.length > 0) fences = out;
       }
 
+      scene.setHeadPose(
+        xrealHeadPoseRef.active ? xrealHeadPoseRef : null,
+        headTrackModeRef.current,
+      );
       scene.update({ vehicles: frames, obstacles, waypoints, fences, showDiagnostics: showXrayRef.current });
       scene.render();
       fpsFrames++;
@@ -771,6 +820,12 @@ export default function SimWorldView() {
   useEffect(() => {
     sceneRef.current?.setCameraMode(cameraMode);
   }, [cameraMode]);
+
+  // Push stereo 3D mode & inter-eye depth to the scene.
+  useEffect(() => {
+    sceneRef.current?.setStereoMode(stereoMode);
+    sceneRef.current?.setStereoEyeSep(eyeSepM);
+  }, [stereoMode, eyeSepM]);
 
   useEffect(() => {
     spansRef.current = cameraMode === 'topdown' ? WIDE_RING_SPANS_M : SIM_DRAPE[quality].spans;
@@ -1069,7 +1124,17 @@ export default function SimWorldView() {
   const pending = !live && (isConnected || status === 'connecting');
 
   return (
-    <div ref={containerRef} className="relative h-full w-full bg-surface-base overflow-hidden">
+    <div
+      ref={containerRef}
+      className="relative h-full w-full bg-surface-base overflow-hidden"
+      onMouseMove={
+        arFullscreen
+          ? (e) => {
+              setArToolbarVisible(e.clientY < 72 || arMenuOpen);
+            }
+          : undefined
+      }
+    >
       <canvas
         ref={canvasRef}
         className="absolute inset-0 h-full w-full touch-none"
@@ -1080,16 +1145,31 @@ export default function SimWorldView() {
         onWheel={onWheel}
       />
 
-      {/* FPV HUD overlay — the SAME green fighter HUD the telemetry Vision panel
-          uses (FighterHud), fed from the sampled sim `hud` state. Only in FPV/
-          Chase, where a forward view makes it meaningful; hidden in Orbit/Top.
-          Sits above the canvas but below the controls, and ignores pointer events. */}
+      {/* FPV HUD overlay — renders once in 2D, or duplicated cleanly into left &
+          right half-screens in SBS 3D stereo mode so both eyes see an aligned HUD. */}
       {showHud && hud && (cameraMode === 'fpv' || cameraMode === 'chase') && (
-        <SimFighterHud hud={hud} />
+        stereoMode === 'off' ? (
+          <SimFighterHud hud={hud} />
+        ) : (
+          <>
+            <div className="pointer-events-none absolute inset-y-0 left-0 w-1/2 overflow-hidden">
+              <SimFighterHud hud={hud} />
+            </div>
+            <div className="pointer-events-none absolute inset-y-0 right-0 w-1/2 overflow-hidden">
+              <SimFighterHud hud={hud} />
+            </div>
+          </>
+        )
       )}
 
-      {/* Top-right controls: synthetic-vision terrain toggle + Google 3D + camera mode */}
-      <div className="absolute top-3 right-3 z-30 flex max-w-[75%] flex-wrap items-center justify-end gap-1.5">
+      {/* Top-right controls: synthetic-vision terrain toggle + Google 3D + AR Glasses + camera mode */}
+      <div
+        className={`absolute top-3 right-3 z-30 flex max-w-[75%] flex-wrap items-center justify-end gap-1.5 transition-opacity duration-200 ${
+          arFullscreen && !arToolbarVisible && !arMenuOpen
+            ? 'pointer-events-none opacity-0'
+            : 'opacity-100'
+        }`}
+      >
         <button
           onClick={() => setShowTerrain((v) => !v)}
           disabled={terrainPending}
@@ -1208,6 +1288,14 @@ export default function SimWorldView() {
           {t('sim:worldView.hud')}
         </button>
         <SimStreamControl canvasRef={canvasRef} />
+        <SimArGlassesControl
+          arFullscreen={arFullscreen}
+          onEnsureFpv={() => setCameraMode('fpv')}
+          onOpenChange={(isOpen) => {
+            setArMenuOpen(isOpen);
+            if (isOpen) setArToolbarVisible(true);
+          }}
+        />
         <div className="flex overflow-hidden rounded-lg border border-subtle shadow-lg">
           {CAMERA_MODES.map((m) => (
             <button
@@ -1317,46 +1405,53 @@ export default function SimWorldView() {
         </div>
       )}
 
-      {/* Connection status pill */}
-      <div className="absolute top-3 left-3 z-10">
-        <div
-          className={`flex items-center gap-2 px-3 py-1.5 rounded-full text-xs font-medium border ${
-            live
-              ? 'bg-green-500/10 text-green-400 border-green-500/30'
-              : pending
-                ? 'bg-amber-500/10 text-amber-400 border-amber-500/30'
-                : 'bg-surface-raised text-content-secondary border-subtle'
-          }`}
-        >
+      {/* Connection status pill (hidden in AR fullscreen unless toolbar visible) */}
+      {!arFullscreen && (
+        <div className="absolute top-3 left-3 z-10">
           <div
-            className={`w-2 h-2 rounded-full ${
+            className={`flex items-center gap-2 px-3 py-1.5 rounded-full text-xs font-medium border ${
               live
-                ? 'bg-green-400'
+                ? 'bg-green-500/10 text-green-400 border-green-500/30'
                 : pending
-                  ? 'bg-amber-400 animate-pulse'
-                  : 'bg-zinc-500'
+                  ? 'bg-amber-500/10 text-amber-400 border-amber-500/30'
+                  : 'bg-surface-raised text-content-secondary border-subtle'
             }`}
-          />
-          {pillLabel}
+          >
+            <div
+              className={`w-2 h-2 rounded-full ${
+                live
+                  ? 'bg-green-400'
+                  : pending
+                    ? 'bg-amber-400 animate-pulse'
+                    : 'bg-zinc-500'
+              }`}
+            />
+            {pillLabel}
+          </div>
         </div>
-      </div>
+      )}
 
-      {/* Fleet vehicle picker (multi-vehicle only) — tap a chip to follow + command it. */}
-      <FleetPicker />
+      {/* Non-AR panels hidden in AR fullscreen so SBS stereo output stays unobstructed */}
+      {!arFullscreen && (
+        <>
+          {/* Fleet vehicle picker (multi-vehicle only) — tap a chip to follow + command it. */}
+          <FleetPicker />
 
-      {/* Fleet ops (multi-vehicle only) — synchronized takeoff + formations over the engine. */}
-      <FleetOpsPanel />
+          {/* Fleet ops (multi-vehicle only) — synchronized takeoff + formations over the engine. */}
+          <FleetOpsPanel />
 
-      {/* Test Conditions bench: motor faults, payload, wind, GPS/nav, sensors.
-          Adapts to the active physics (engine live-control vs built-in SIM_*). */}
-      <SimTestPanel />
+          {/* Test Conditions bench: motor faults, payload, wind, GPS/nav, sensors.
+              Adapts to the active physics (engine live-control vs built-in SIM_*). */}
+          <SimTestPanel />
 
-      {/* Obstacle authoring + fence-hack */}
-      <ObstaclePanel />
+          {/* Obstacle authoring + fence-hack */}
+          <ObstaclePanel />
+        </>
+      )}
 
-      {/* Bottom-centre: telemetry HUD for the selected vehicle. Wrapper ignores
-          pointer events so the canvas stays draggable around the tiles. */}
-      <div className="absolute bottom-3 inset-x-0 z-10 flex flex-col items-center gap-2 px-3 pointer-events-none">
+      {/* Bottom-centre: telemetry HUD for the selected vehicle (hidden in AR fullscreen). */}
+      {!arFullscreen && (
+        <div className="absolute bottom-3 inset-x-0 z-10 flex flex-col items-center gap-2 px-3 pointer-events-none">
         {hud && (
           <div className="flex items-end gap-2 flex-wrap justify-center pointer-events-auto">
             <HudTile label={t('sim:worldView.tile.alt')} value={altitude.toFixed(1)} unit="m" tip={t('sim:worldView.tile.altTip')} />
@@ -1417,14 +1512,12 @@ export default function SimWorldView() {
             )}
           </div>
         )}
-      </div>
+        </div>
+      )}
 
-      {/* Flight controls for the SELECTED vehicle — the exact telemetry-screen
-          control panel (class-aware modes, per-class takeoff, mission, squad +
-          orchestrator routing), so commanding behaves identically here. Draggable
-          (same magnet-snap-and-remember mechanics as the fleet radar), defaults to
-          the lower right on first show. */}
-      {(isConnected || activeVehicleKey !== null) && <DraggableFlightControlPanel />}
+      {/* Flight controls for the SELECTED vehicle (hidden in AR fullscreen so
+          ROG Ally's 7" touchscreen acts as GCS while XREAL displays pure 3D FPV). */}
+      {!arFullscreen && (isConnected || activeVehicleKey !== null) && <DraggableFlightControlPanel />}
 
       {/* Empty state when there's no vehicle to show */}
       {!hud && (

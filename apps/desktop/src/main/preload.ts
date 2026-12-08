@@ -24,6 +24,7 @@ import type { NtripConfig, NtripStatus, NtripSourcetableResult } from '../shared
 import type { SystemInfo, NetworkInfo, MetricsData, ProcessInfo, LogEntry, FileEntry, ServiceInfo, ServiceAction, ContainerInfo, ContainerAction, ExtensionInfo } from '@ardudeck/companion-types';
 import type { CargoDetail, InstalledModule, ModuleProgress, PublicCargo, UpdateAvailable } from '../shared/module-types.js';
 import type { TouchLanCommand, TouchLanHostState, TouchLanResult, TouchLanStatus } from '../shared/touch-lan-types.js';
+import type { ArDisplayInfo, OpenArDisplayRequest, OpenArDisplayResult, XrealOpenTrackPose, XrealOpenTrackStatus } from '../shared/xreal-types.js';
 import type { AppProgress, HangarApp, InstalledApp } from '../shared/app-types.js';
 import type { ParamChange, ParamCheckpoint } from '../shared/param-history-types.js';
 import type { AttitudeData, PositionData, GpsData, BatteryData, VfrHudData, WindData, FlightState, RcChannelsData } from '../shared/telemetry-types.js';
@@ -3083,6 +3084,21 @@ const api = {
     const handler = (_: unknown, cmd: TouchLanCommand) => callback(cmd);
     ipcRenderer.on(IPC_CHANNELS.TOUCH_LAN_COMMAND, handler);
     return () => ipcRenderer.removeListener(IPC_CHANNELS.TOUCH_LAN_COMMAND, handler);
+  },
+
+  // XREAL AR glasses: external displays, AR fullscreen launch, OpenTrack UDP
+  listDisplays: (): Promise<ArDisplayInfo[]> =>
+    ipcRenderer.invoke(IPC_CHANNELS.DISPLAY_LIST),
+  openArDisplay: (req?: OpenArDisplayRequest): Promise<OpenArDisplayResult> =>
+    ipcRenderer.invoke(IPC_CHANNELS.WINDOW_OPEN_AR_DISPLAY, req),
+  xrealOpenTrackStart: (port?: number): Promise<XrealOpenTrackStatus> =>
+    ipcRenderer.invoke(IPC_CHANNELS.XREAL_OPENTRACK_START, port),
+  xrealOpenTrackStop: (): Promise<XrealOpenTrackStatus> =>
+    ipcRenderer.invoke(IPC_CHANNELS.XREAL_OPENTRACK_STOP),
+  onXrealHeadPose: (callback: (pose: XrealOpenTrackPose) => void): (() => void) => {
+    const handler = (_: unknown, pose: XrealOpenTrackPose) => callback(pose);
+    ipcRenderer.on(IPC_CHANNELS.XREAL_HEAD_POSE, handler);
+    return () => ipcRenderer.removeListener(IPC_CHANNELS.XREAL_HEAD_POSE, handler);
   },
 };
 

@@ -256,6 +256,26 @@ For **Steam Deck** (SteamOS / Linux) and **ROG Ally** (Windows), ArduDeck treats
    - **Screen Space & Touch UI**: At `1280×800`, click **Touch Nav** in the left rail (or press `F11` for fullscreen) for a mobile-style layout.
    - **Firmware Compatibility**: Freehand drawing defaults to standard `NAV_WAYPOINT`; `Spline` waypoints are restricted to ArduCopter (Plane, VTOL, Rover, PX4, and iNav automatically use straight waypoints). Clear any previously saved `Spline` mission items before uploading to non-Copter autopilots.
 
+4. **XREAL Air 2 Pro AR Glasses (Cross-Platform 3DoF Head-Tracked 3D FPV + `3840×1080` Full-SBS)**:
+   - **Supported Platforms**: Works across **Windows (ROG Ally)**, **macOS (Apple Silicon & Intel)**, and **Linux (Steam Deck)** via Electron WebHID (`VID 0x3318`), OpenTrack UDP (`:4242`), and Three.js `StereoCamera` rendering — no native driver swaps required.
+   - **Dual-Screen Workflow (Windows / macOS / Linux)**:
+     1. Plug XREAL Air 2 Pro into a USB-C DisplayPort Alt Mode port and set OS Display Settings to **Extend** (keep your ROG Ally / MacBook / Steam Deck screen on the GCS).
+     2. Switch the glasses into **`3840×1080` Full-SBS 3D** mode either by **holding the Brightness `+` button on the glasses for 2 seconds** (until the display resets to `3840×1080`), or via the in-app **AR → Glasses Display Mode (`3D 60Hz` / `3D 72Hz`)** button once connected over WebHID.
+     3. In ArduDeck's **3D Sim World**, click **`AR` (AR Glasses)** in the top-right toolbar:
+        - Click **Connect XREAL Air 2 Pro (WebHID)** (or **Listen OpenTrack UDP `:4242`** as a fallback with Phoenix Head Tracker / OpenTrack). Keep the glasses still for ~0.5 s during auto gyro-bias calibration.
+        - Click **Project to AR Glasses (Fullscreen)** to launch a clean, borderless fullscreen `FPV` + `Full-SBS` (`3840×1080`) 3D window directly onto the XREAL display while the main screen stays on the GCS.
+   - **Platform-Specific Notes**:
+     - **macOS**: Quit **Nebula for Mac** completely before connecting via WebHID (Nebula holds exclusive access to the USB HID interfaces). ArduDeck automatically detects macOS HiDPI scaling on `3840×1080` and uses Simple Fullscreen so your MacBook's main screen stays usable for GCS.
+     - **Linux / Steam Deck**: Grant non-root WebHID access to XREAL `/dev/hidraw*` once, then replug the glasses:
+       ```bash
+       echo 'SUBSYSTEM=="hidraw", ATTRS{idVendor}=="3318", MODE="0666"' | sudo tee /etc/udev/rules.d/70-xreal.rules
+       sudo udevadm control --reload-rules && sudo udevadm trigger
+       ```
+   - **Controls & Comfort Tips**:
+     - Press **`R`** at any time to recenter the 3DoF forward view; press **`Esc`** to exit AR fullscreen (moving the mouse to the top edge reveals the toolbar).
+     - **Horizon Lock** (default) stabilizes aircraft roll/pitch for low-nausea gimbal-style head-look; switch to **Full Bank** for full cockpit roll/pitch immersion.
+     - Adjust **Stereo Depth (Eye Sep)** (`0.06 m` true IPD up to `1.50 m` hyper-stereo, default `0.25 m`) to tune outdoor terrain depth perception. Enabling **HUD** renders a synchronized dual-eye Fighter HUD with zero double-vision.
+
 ---
 
 ## Supported Vehicles & Firmware

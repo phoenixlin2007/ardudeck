@@ -35,6 +35,14 @@ import type { SceneMeshEntry } from '../../../shared/tile-source-types';
 import { loadGltfScene, releaseGltf } from '../../three/gltf-cache';
 import { buildTemplateFromBlueprint } from './sim-frame-builder';
 import type { FrameBlueprintProfile } from '../../../shared/ipc-channels';
+import type { SimHeadTrackMode, SimStereoMode } from '../../../shared/xreal-types';
+import {
+  computeFpvHeadTrackedQuaternion,
+  computeStereoAspect,
+  computeStereoPixelRatio,
+} from './sim-stereo';
+
+export type { SimHeadTrackMode, SimStereoMode };
 
 /** The real-build context used to generate frames: the active launched SITL
     custom frame (for disc area / mass / motor count) and the selected vehicle
@@ -155,6 +163,15 @@ export interface SimWorldScene {
   update: (data: SimWorldUpdate) => void;
   render: () => void;
   setCameraMode: (mode: SimCameraMode) => void;
+  /** Configure Stereoscopic 3D Side-by-Side rendering (off / sbs-full 3840x1080 / sbs-half). */
+  setStereoMode: (mode: SimStereoMode) => void;
+  /** Set inter-eye separation in metres (0.064 real IPD up to 1.5m hyper-stereo). */
+  setStereoEyeSep: (eyeSepM: number) => void;
+  /** Feed current 3DoF AR glasses relative head quaternion (null disables head-look). */
+  setHeadPose: (
+    quat: { x: number; y: number; z: number; w: number } | null,
+    mode: SimHeadTrackMode,
+  ) => void;
   /**
    * Show real synthetic-vision terrain in place of the flat ground, or clear it
    * (pass null). `yOffset` shifts the (MSL-referenced) mesh so the home surface
@@ -1340,16 +1357,48 @@ export function createSimWorldScene(canvas: HTMLCanvasElement): SimWorldScene {
       camera.position.copy(p).addScaledVector(tmpForward, -18).add(tmp.set(0, 7, 0));
       camera.lookAt(p.x, p.y + 2, p.z);
     } else {
-      // FPV: rigid nose-cam. Adopt the vehicle's FULL orientation (yaw + pitch +
-      // ROLL) so the view banks with the aircraft, instead of a yaw-only lookAt
-      // (which stayed level). A light slerp damps attitude jitter. Offsets use
-      // the vehicle's OWN body axes (forward = local -Z, up = local +Y) so the
-      // camera stays glued just ahead of the nose through the roll.
-      camera.quaternion.slerp(v.group.quaternion, 0.4);
+      // FPV: nose-cam. When AR head tracking is active, compose vehicle attitude
+      // (yaw-only in horizon-lock, full attitude in full-bank) with relative head
+      // quaternion and use high-frequency slerp to keep AR latency minimal.
+      if (headPoseActive) {
+        computeFpvHeadTrackedQuaternion(
+          v.group.quaternion,
+          v.group.rotation.y,
+          headPoseQuat,
+          headTrackMode,
+          tmpTargetQuat,
+        );
+        camera.quaternion.slerp(tmpTargetQuat, 0.75);
+      } else {
+        camera.quaternion.slerp(v.group.quaternion, 0.4);
+      }
       tmpForward.set(0, 0, -1).applyQuaternion(v.group.quaternion);
       tmp.set(0, 1, 0).applyQuaternion(v.group.quaternion);
       camera.position.copy(p).addScaledVector(tmpForward, 1.5).addScaledVector(tmp, 0.6);
     }
+  }
+
+  // Stereoscopic 3D (XREAL Air 2 Pro Full-SBS 3840x1080 & Half-SBS) + 3DoF head pose state
+  const stereoCamera = new THREE.StereoCamera();
+  stereoCamera.eyeSep = 0.25;
+  let stereoMode: SimStereoMode = 'off';
+  let simViewportWidth = 1;
+  let google3dActive = false;
+  let headPoseActive = false;
+  let headTrackMode: SimHeadTrackMode = 'horizon-lock';
+  const headPoseQuat = { x: 0, y: 0, z: 0, w: 1 };
+  const tmpTargetQuat = new THREE.Quaternion();
+
+  function syncStereoProjection(): void {
+    const dpr = computeStereoPixelRatio(
+      window.devicePixelRatio,
+      stereoMode,
+      google3dActive,
+      simViewportWidth,
+    );
+    renderer.setPixelRatio(dpr);
+    camera.aspect = computeStereoAspect(simViewportWidth, simViewportHeight, stereoMode);
+    camera.updateProjectionMatrix();
   }
 
   const posVec = new THREE.Vector3();
@@ -1362,10 +1411,10 @@ export function createSimWorldScene(canvas: HTMLCanvasElement): SimWorldScene {
 
   return {
     resize(width: number, height: number) {
+      simViewportWidth = Math.max(1, width);
       simViewportHeight = Math.max(1, height);
       renderer.setSize(width, height, false);
-      camera.aspect = width / Math.max(1, height);
-      camera.updateProjectionMatrix();
+      syncStereoProjection();
     },
 
     setDrape(rings: DrapeRing[] | null) {
@@ -1375,7 +1424,8 @@ export function createSimWorldScene(canvas: HTMLCanvasElement): SimWorldScene {
     setGoogle3dTiles(opts) {
       g3dStatusCb = opts.onStatusChange;
       g3dAttrCb = opts.onAttributionChange;
-      renderer.setPixelRatio(Math.min(window.devicePixelRatio, opts.enabled ? 1.25 : 2));
+      google3dActive = opts.enabled;
+      syncStereoProjection();
       if (opts.origin && (opts.origin.lat !== 0 || opts.origin.lon !== 0)) {
         const homeElev = opts.homeElevMsl ?? -terrainBaseYOffset;
         google3d.setOrigin(opts.origin.lat, opts.origin.lon, -homeElev);
@@ -1575,11 +1625,57 @@ export function createSimWorldScene(canvas: HTMLCanvasElement): SimWorldScene {
         v.labelSprite.scale.set(s, s * 0.5, 1);
         v.labelSprite.position.y = v.labelBaseY + v.labelIndex * s * 0.28;
       }
-      renderer.render(scene, camera);
+      if (stereoMode === 'off') {
+        renderer.render(scene, camera);
+      } else {
+        const w = simViewportWidth;
+        const h = simViewportHeight;
+        const halfW = Math.floor(w * 0.5);
+        camera.updateMatrixWorld();
+        // camera.aspect is already the per-eye aspect ratio (16:9 for both
+        // 3840x1080 Full-SBS and 1920x1080 Half-SBS), so StereoCamera.aspect = 1.
+        stereoCamera.aspect = 1.0;
+        stereoCamera.update(camera);
+
+        renderer.setScissorTest(true);
+        renderer.setScissor(0, 0, halfW, h);
+        renderer.setViewport(0, 0, halfW, h);
+        renderer.render(scene, stereoCamera.cameraL);
+
+        renderer.setScissor(halfW, 0, w - halfW, h);
+        renderer.setViewport(halfW, 0, w - halfW, h);
+        renderer.render(scene, stereoCamera.cameraR);
+
+        renderer.setScissorTest(false);
+        renderer.setViewport(0, 0, w, h);
+      }
     },
 
     setCameraMode(mode: SimCameraMode) {
       cameraMode = mode;
+    },
+
+    setStereoMode(mode: SimStereoMode) {
+      if (stereoMode === mode) return;
+      stereoMode = mode;
+      syncStereoProjection();
+    },
+
+    setStereoEyeSep(eyeSepM: number) {
+      stereoCamera.eyeSep = Math.max(0.06, Math.min(1.5, eyeSepM));
+    },
+
+    setHeadPose(quat, mode) {
+      headTrackMode = mode;
+      if (quat) {
+        headPoseActive = true;
+        headPoseQuat.x = quat.x;
+        headPoseQuat.y = quat.y;
+        headPoseQuat.z = quat.z;
+        headPoseQuat.w = quat.w;
+      } else {
+        headPoseActive = false;
+      }
     },
 
     setTerrain,

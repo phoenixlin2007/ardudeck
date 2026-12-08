@@ -4,7 +4,7 @@
  */
 
 import { DesktopSurfaces, SURFACE_TITLE_PREFIX, type SurfaceWindow } from './desktop-surface.js';
-import { app, BrowserWindow, dialog, protocol, shell } from 'electron';
+import { app, BrowserWindow, dialog, protocol, session, shell } from 'electron';
 import { existsSync, writeFileSync } from 'fs';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
@@ -20,6 +20,7 @@ import { MEDIA_SCHEME_PRIVILEGES, setupMediaProtocol } from './media/media-libra
 import { setupDeepLinks, handleStartupArgs, flushPendingDeepLink, deliverDeepLinkUrl } from './modules/deep-link.js';
 import { initWindowManager, restoreDetachedWindows, setupWindowManagerIpc, getMainFullScreen, setMainFullScreen, registerSecondaryWindow } from './window-manager.js';
 import { setupTouchLanServer, stopTouchLanServer } from './touch-lan-server.js';
+import { setupXrealOpenTrackIpc, stopXrealOpenTrack } from './xreal-opentrack.js';
 import { createSplashWindow, splashSetStatus, closeSplash } from './splash-window.js';
 import { initMainI18n, setupI18nIpc } from './i18n-main.js';
 import { Worker } from 'node:worker_threads';
@@ -433,10 +434,25 @@ app.whenReady().then(() => {
   const mainWindow = createWindow(splash);
   mainWindowRef = mainWindow;
 
+  // Allow WebHID access to XREAL AR glasses (VID 0x3318) without native drivers.
+  const XREAL_VENDOR_ID = 0x3318;
+  session.defaultSession.setDevicePermissionHandler((details) => {
+    if (details.deviceType === 'hid' && details.device?.vendorId === XREAL_VENDOR_ID) {
+      return true;
+    }
+    return false;
+  });
+  session.defaultSession.on('select-hid-device', (event, details, callback) => {
+    event.preventDefault();
+    const match = details.deviceList.find((d) => d.vendorId === XREAL_VENDOR_ID);
+    callback(match ? match.deviceId : '');
+  });
+
   // Register the main window with the detachable-windows manager BEFORE any
   // IPC handlers wire up, so safeSend's broadcast() helper can see it.
   initWindowManager(mainWindow);
   setupWindowManagerIpc();
+  setupXrealOpenTrackIpc();
   setupI18nIpc();
 
   // Setup IPC handlers
@@ -527,7 +543,7 @@ async function cleanupWithDeadline(): Promise<void> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     await Promise.race([
-      Promise.all([cleanupOnShutdown(), stopTouchLanServer(false)]),
+      Promise.all([cleanupOnShutdown(), stopTouchLanServer(false), stopXrealOpenTrack()]),
       new Promise<void>((resolve) => {
         timer = setTimeout(() => {
           console.warn(`[App] Cleanup did not finish in ${SHUTDOWN_DEADLINE_MS} ms, quitting anyway`);
