@@ -32,6 +32,8 @@ export function SimArGlassesControl({
   const connected = useXrealStore((s) => s.connected);
   const connecting = useXrealStore((s) => s.connecting);
   const deviceName = useXrealStore((s) => s.deviceName);
+  const hasImu = useXrealStore((s) => s.hasImu);
+  const hasMcu = useXrealStore((s) => s.hasMcu);
   const sampleHz = useXrealStore((s) => s.sampleHz);
   const calibrated = useXrealStore((s) => s.calibrated);
   const error = useXrealStore((s) => s.error);
@@ -219,6 +221,12 @@ export function SimArGlassesControl({
                       {/* i18n-exempt: angle readout abbreviations */}
                       Y {yawDeg}° · P {pitchDeg}° · R {rollDeg}°
                     </span>
+                    {source === 'webhid' && (
+                      <span className="text-[10px] text-content-tertiary">
+                        {/* i18n-exempt */}
+                        IMU {hasImu ? '✓' : '✗'} · MCU {hasMcu ? '✓' : '✗'}
+                      </span>
+                    )}
                     {!calibrated && (
                       <span className="text-amber-300">{t('sim:worldView.ar.calibrating')}</span>
                     )}

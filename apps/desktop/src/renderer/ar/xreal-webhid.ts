@@ -72,6 +72,16 @@ export interface XrealConnectResult {
   hasMcu: boolean;
 }
 
+function getOutputReportId(dev: WebHidDevice): number {
+  for (const col of dev.collections) {
+    const out = col.outputReports?.[0];
+    if (out && typeof out.reportId === 'number') {
+      return out.reportId;
+    }
+  }
+  return 0;
+}
+
 /**
  * Heuristic to identify MCU vs IMU HID interface on XREAL Air / Air 2 Pro.
  * MCU interface typically has outputReports (for 0xfd command frames) and
@@ -80,21 +90,28 @@ export interface XrealConnectResult {
 function classifyXrealInterfaces(devices: WebHidDevice[]): {
   imuDevice: WebHidDevice | null;
   mcuDevice: WebHidDevice | null;
+  mcuCandidates: WebHidDevice[];
 } {
   const xreal = devices.filter((d) => d.vendorId === XREAL_VID);
-  if (xreal.length === 0) return { imuDevice: null, mcuDevice: null };
-  if (xreal.length === 1) return { imuDevice: xreal[0]!, mcuDevice: xreal[0]! };
+  if (xreal.length === 0) return { imuDevice: null, mcuDevice: null, mcuCandidates: [] };
+  if (xreal.length === 1) return { imuDevice: xreal[0]!, mcuDevice: xreal[0]!, mcuCandidates: [xreal[0]!] };
 
-  // Prefer interface with output reports + vendor usage page for MCU
   let mcuDevice: WebHidDevice | null = null;
   let imuDevice: WebHidDevice | null = null;
+  const mcuCandidates: WebHidDevice[] = [];
 
   for (const dev of xreal) {
     const hasOut = dev.collections.some((c) => (c.outputReports?.length ?? 0) > 0);
     const hasIn = dev.collections.some((c) => (c.inputReports?.length ?? 0) > 0);
-    const isVendorMcu = dev.collections.some((c) => c.usagePage === 0xff00 || c.usagePage === 0xff01);
+    const isVendor = dev.collections.some(
+      (c) => c.usagePage === 0xff00 || c.usagePage === 0xff01 || c.usagePage === 0x00ff,
+    );
 
-    if (!mcuDevice && hasOut && isVendorMcu) {
+    if (hasOut) {
+      mcuCandidates.push(dev);
+    }
+
+    if (!mcuDevice && hasOut && isVendor) {
       mcuDevice = dev;
     } else if (!imuDevice && hasIn) {
       imuDevice = dev;
@@ -102,13 +119,14 @@ function classifyXrealInterfaces(devices: WebHidDevice[]): {
   }
 
   if (!imuDevice) imuDevice = xreal[0]!;
-  if (!mcuDevice) mcuDevice = xreal[xreal.length - 1]!;
-  return { imuDevice, mcuDevice };
+  if (!mcuDevice) mcuDevice = mcuCandidates.find((d) => d !== imuDevice) ?? mcuCandidates[0] ?? xreal[xreal.length - 1]!;
+  return { imuDevice, mcuDevice, mcuCandidates };
 }
 
 export class XrealWebHidClient {
   private imuDevice: WebHidDevice | null = null;
   private mcuDevice: WebHidDevice | null = null;
+  private extraDevices: WebHidDevice[] = [];
   private ahrs = new MadgwickAhrs({ beta: 0.04, calibrationDurationSec: 0.5 });
   private prevTimestampNs: bigint | null = null;
   private callbacks: XrealWebHidCallbacks;
@@ -131,27 +149,38 @@ export class XrealWebHidClient {
 
     await this.disconnect();
 
-    // When auto-reconnecting (e.g. seamlessly carrying head tracking into a newly
-    // spawned AR fullscreen window), use already-permitted devices without a user gesture.
-    const requested = opts?.silentOnly
-      ? []
-      : await hid.requestDevice({ filters: [{ vendorId: XREAL_VID }] });
-    // Also check all granted XREAL interfaces (IMU + MCU live on sibling HID interfaces)
-    const granted = await hid.getDevices();
-    const combined = [...requested];
-    for (const dev of granted) {
-      if (dev.vendorId === XREAL_VID && !combined.includes(dev)) {
-        combined.push(dev);
+    const combined: WebHidDevice[] = [];
+    const addUnique = (list: WebHidDevice[]) => {
+      let added = 0;
+      for (const dev of list) {
+        if (dev.vendorId === XREAL_VID && !combined.includes(dev)) {
+          combined.push(dev);
+          added++;
+        }
+      }
+      return added;
+    };
+
+    addUnique(await hid.getDevices());
+
+    // Enumerate all XREAL HID interfaces (IMU + MCU sit on sibling interfaces).
+    // Main's select-hid-device cycles through ungranted interfaces per call.
+    if (!opts?.silentOnly) {
+      for (let attempt = 0; attempt < 4; attempt++) {
+        const requested = await hid.requestDevice({ filters: [{ vendorId: XREAL_VID }] });
+        const newlyAdded = addUnique(requested) + addUnique(await hid.getDevices());
+        if (attempt > 0 && newlyAdded === 0) break;
       }
     }
 
-    const { imuDevice, mcuDevice } = classifyXrealInterfaces(combined);
+    const { imuDevice, mcuDevice, mcuCandidates } = classifyXrealInterfaces(combined);
     if (!imuDevice && !mcuDevice) {
       throw new Error('No XREAL glasses detected (VID 0x3318)'); // i18n-exempt
     }
 
     this.imuDevice = imuDevice;
     this.mcuDevice = mcuDevice;
+    this.extraDevices = mcuCandidates.filter((d) => d !== imuDevice && d !== mcuDevice);
     this.ahrs.reset();
     this.prevTimestampNs = null;
     this.sampleCount = 0;
@@ -163,6 +192,11 @@ export class XrealWebHidClient {
     if (mcuDevice && mcuDevice !== imuDevice && !mcuDevice.opened) {
       await mcuDevice.open();
     }
+    for (const extra of this.extraDevices) {
+      if (!extra.opened) {
+        await extra.open().catch(() => undefined);
+      }
+    }
 
     if (imuDevice) {
       this.boundReportHandler = (ev) => this.handleInputReport(ev);
@@ -170,9 +204,10 @@ export class XrealWebHidClient {
       // Kick off IMU streaming (0x19 enable)
       try {
         const startCmd = buildImuStartCommand(true);
-        await imuDevice.sendReport(0, startCmd.buffer as ArrayBuffer);
+        const outId = getOutputReportId(imuDevice);
+        await imuDevice.sendReport(outId, (outId !== 0 ? startCmd.subarray(1) : startCmd) as BufferSource);
       } catch {
-        // Some firmware streams IMU automatically once opened; ignore if reportId 0 isn't writable
+        // Some firmware streams IMU automatically once opened; ignore if reportId isn't writable
       }
     }
 
@@ -181,7 +216,7 @@ export class XrealWebHidClient {
       deviceName: primary.productName || getXrealModelName(primary.productId),
       productId: primary.productId,
       hasImu: imuDevice !== null,
-      hasMcu: mcuDevice !== null,
+      hasMcu: mcuDevice !== null && (mcuDevice !== imuDevice || mcuCandidates.length > 0),
     };
   }
 
@@ -192,12 +227,35 @@ export class XrealWebHidClient {
   }
 
   public async setDisplayMode(mode: XrealDisplayMode): Promise<void> {
-    const dev = this.mcuDevice ?? this.imuDevice;
-    if (!dev || !dev.opened) {
+    const targets: WebHidDevice[] = [];
+    if (this.mcuDevice && this.mcuDevice.opened) targets.push(this.mcuDevice);
+    for (const extra of this.extraDevices) {
+      if (extra.opened && !targets.includes(extra)) targets.push(extra);
+    }
+    if (this.imuDevice && this.imuDevice.opened && !targets.includes(this.imuDevice)) {
+      targets.push(this.imuDevice);
+    }
+    if (targets.length === 0) {
       throw new Error('XREAL MCU interface not connected'); // i18n-exempt
     }
     const packet = buildSetDisplayModeCommand(mode);
-    await dev.sendReport(0, packet.buffer as ArrayBuffer);
+    let lastErr: unknown = null;
+    let sent = false;
+    for (const dev of targets) {
+      try {
+        const outId = getOutputReportId(dev);
+        const payload = outId === 0xfd ? packet.subarray(1) : packet;
+        await dev.sendReport(outId, payload as BufferSource);
+        sent = true;
+        // Stop after the dedicated MCU interface succeeds
+        if (dev === this.mcuDevice && dev !== this.imuDevice) break;
+      } catch (err) {
+        lastErr = err;
+      }
+    }
+    if (!sent && lastErr) {
+      throw lastErr instanceof Error ? lastErr : new Error(String(lastErr));
+    }
   }
 
   public async disconnect(): Promise<void> {
@@ -209,8 +267,10 @@ export class XrealWebHidClient {
     const toClose = new Set<WebHidDevice>();
     if (this.imuDevice) toClose.add(this.imuDevice);
     if (this.mcuDevice) toClose.add(this.mcuDevice);
+    for (const extra of this.extraDevices) toClose.add(extra);
     this.imuDevice = null;
     this.mcuDevice = null;
+    this.extraDevices = [];
 
     for (const dev of toClose) {
       if (dev.opened) {

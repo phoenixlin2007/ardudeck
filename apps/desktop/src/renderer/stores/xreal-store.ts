@@ -88,6 +88,8 @@ export interface XrealStoreState {
   connected: boolean;
   connecting: boolean;
   deviceName: string;
+  hasImu: boolean;
+  hasMcu: boolean;
   sampleHz: number;
   calibrated: boolean;
   error: string | null;
@@ -152,6 +154,8 @@ export const useXrealStore = create<XrealStoreState>((set, get) => ({
   connected: false,
   connecting: false,
   deviceName: '',
+  hasImu: false,
+  hasMcu: false,
   sampleHz: 0,
   calibrated: false,
   error: null,
@@ -204,6 +208,8 @@ export const useXrealStore = create<XrealStoreState>((set, get) => ({
         connected: true,
         connecting: false,
         deviceName: res.deviceName,
+        hasImu: res.hasImu,
+        hasMcu: res.hasMcu,
         calibrated: false,
         error: null,
       });
@@ -308,6 +314,8 @@ export const useXrealStore = create<XrealStoreState>((set, get) => ({
       connected: false,
       connecting: false,
       deviceName: '',
+      hasImu: false,
+      hasMcu: false,
       sampleHz: 0,
       calibrated: false,
       yawDeg: 0,

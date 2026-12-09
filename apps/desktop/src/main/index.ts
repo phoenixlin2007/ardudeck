@@ -435,7 +435,10 @@ app.whenReady().then(() => {
   mainWindowRef = mainWindow;
 
   // Allow WebHID access to XREAL AR glasses (VID 0x3318) without native drivers.
+  // XREAL exposes multiple HID interfaces (IMU + MCU). Track selected IDs per
+  // frame so consecutive requestDevice() calls enumerate every interface.
   const XREAL_VENDOR_ID = 0x3318;
+  const selectedXrealIdsByFrame = new Map<string, Set<string>>();
   session.defaultSession.setDevicePermissionHandler((details) => {
     if (details.deviceType === 'hid' && details.device?.vendorId === XREAL_VENDOR_ID) {
       return true;
@@ -444,8 +447,24 @@ app.whenReady().then(() => {
   });
   session.defaultSession.on('select-hid-device', (event, details, callback) => {
     event.preventDefault();
-    const match = details.deviceList.find((d) => d.vendorId === XREAL_VENDOR_ID);
-    callback(match ? match.deviceId : '');
+    const xrealList = details.deviceList.filter((d) => d.vendorId === XREAL_VENDOR_ID);
+    if (xrealList.length === 0) {
+      callback('');
+      return;
+    }
+    const frameKey = details.frame ? `${details.frame.processId}:${details.frame.routingId}` : 'default';
+    let seen = selectedXrealIdsByFrame.get(frameKey);
+    if (!seen) {
+      seen = new Set<string>();
+      selectedXrealIdsByFrame.set(frameKey, seen);
+    }
+    let next = xrealList.find((d) => !seen.has(d.deviceId));
+    if (!next) {
+      for (const d of xrealList) seen.delete(d.deviceId);
+      next = xrealList[0]!;
+    }
+    seen.add(next.deviceId);
+    callback(next.deviceId);
   });
 
   // Register the main window with the detachable-windows manager BEFORE any

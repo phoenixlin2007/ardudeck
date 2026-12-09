@@ -294,16 +294,34 @@ export default function SimWorldView({
     if (initialStereoMode) {
       useXrealStore.getState().setStereoMode(initialStereoMode);
     }
+    let cancelled = false;
     if (initialHeadSource === 'webhid') {
+      const attemptConnect = async () => {
+        await useXrealStore.getState().connectWebHid();
+        if (cancelled) return;
+        // Retry once if the previous window's Windows HID handle took longer to close
+        if (!useXrealStore.getState().connected) {
+          setTimeout(() => {
+            if (!cancelled && !useXrealStore.getState().connected) {
+              void useXrealStore.getState().connectWebHid();
+            }
+          }, 600);
+        }
+      };
       const timer = setTimeout(() => {
-        void useXrealStore.getState().connectWebHid({ silentOnly: true });
-      }, 250);
-      return () => clearTimeout(timer);
+        void attemptConnect();
+      }, 300);
+      return () => {
+        cancelled = true;
+        clearTimeout(timer);
+      };
     }
     if (initialHeadSource === 'opentrack') {
       void useXrealStore.getState().startOpenTrack(4242);
     }
-    return undefined;
+    return () => {
+      cancelled = true;
+    };
   }, [initialStereoMode, initialHeadSource]);
 
   // Keyboard shortcuts: R = recenter AR head pose, Esc = exit AR fullscreen
