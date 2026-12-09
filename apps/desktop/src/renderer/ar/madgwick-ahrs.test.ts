@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   MadgwickAhrs,
+  applyHeadAxisInversion,
   openTrackEulerToQuaternion,
   quaternionToEulerDeg,
 } from './madgwick-ahrs';
@@ -51,5 +52,16 @@ describe('MadgwickAhrs', () => {
     expect(euler.yawDeg).toBeCloseTo(-30, 1);
     expect(euler.pitchDeg).toBeCloseTo(15, 1);
     expect(euler.rollDeg).toBeCloseTo(0, 1);
+  });
+
+  it('inverts pitch and/or yaw cleanly without disturbing other axes', () => {
+    const q = openTrackEulerToQuaternion(-20, 25, 0); // yaw=+20, pitch=+25
+    const invPitch = quaternionToEulerDeg(applyHeadAxisInversion(q, true, false));
+    expect(invPitch.yawDeg).toBeCloseTo(20, 1);
+    expect(invPitch.pitchDeg).toBeCloseTo(-25, 1);
+
+    const invYaw = quaternionToEulerDeg(applyHeadAxisInversion(q, false, true));
+    expect(invYaw.yawDeg).toBeCloseTo(-20, 1);
+    expect(invYaw.pitchDeg).toBeCloseTo(25, 1);
   });
 });

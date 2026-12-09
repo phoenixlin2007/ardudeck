@@ -42,6 +42,8 @@ export function SimArGlassesControl({
   const stereoMode = useXrealStore((s) => s.stereoMode);
   const eyeSepM = useXrealStore((s) => s.eyeSepM);
   const headTrackMode = useXrealStore((s) => s.headTrackMode);
+  const invertPitch = useXrealStore((s) => s.invertPitch);
+  const invertYaw = useXrealStore((s) => s.invertYaw);
 
   const connectWebHid = useXrealStore((s) => s.connectWebHid);
   const startOpenTrack = useXrealStore((s) => s.startOpenTrack);
@@ -51,6 +53,8 @@ export function SimArGlassesControl({
   const setStereoMode = useXrealStore((s) => s.setStereoMode);
   const setEyeSepM = useXrealStore((s) => s.setEyeSepM);
   const setHeadTrackMode = useXrealStore((s) => s.setHeadTrackMode);
+  const setInvertPitch = useXrealStore((s) => s.setInvertPitch);
+  const setInvertYaw = useXrealStore((s) => s.setInvertYaw);
 
   const webHidSupported = isWebHidSupported();
 
@@ -94,9 +98,16 @@ export function SimArGlassesControl({
     if (!window.electronAPI?.openArDisplay) return;
     setLaunching(true);
     try {
+      const activeSource = source;
+      // Release local WebHID handle before spawning the AR fullscreen window so
+      // Windows lets the new window open the XREAL HID interfaces immediately.
+      if (activeSource === 'webhid') {
+        await disconnect();
+      }
       await window.electronAPI.openArDisplay({
         stereoMode: stereoMode === 'off' ? 'sbs-full' : stereoMode,
         cameraMode: 'fpv',
+        headSource: activeSource,
         title: t('sim:worldView.ar.windowTitle'),
       });
       closePopover();
@@ -263,6 +274,26 @@ export function SimArGlassesControl({
                     {opt.label}
                   </button>
                 ))}
+              </div>
+              <div className="mt-1.5 flex items-center gap-3 text-[11px] text-content-secondary">
+                <label className="flex cursor-pointer items-center gap-1.5 hover:text-content">
+                  <input
+                    type="checkbox"
+                    checked={invertPitch}
+                    onChange={(e) => setInvertPitch(e.target.checked)}
+                    className="accent-blue-500"
+                  />
+                  {t('sim:worldView.ar.invertPitch')}
+                </label>
+                <label className="flex cursor-pointer items-center gap-1.5 hover:text-content">
+                  <input
+                    type="checkbox"
+                    checked={invertYaw}
+                    onChange={(e) => setInvertYaw(e.target.checked)}
+                    className="accent-blue-500"
+                  />
+                  {t('sim:worldView.ar.invertYaw')}
+                </label>
               </div>
             </div>
 

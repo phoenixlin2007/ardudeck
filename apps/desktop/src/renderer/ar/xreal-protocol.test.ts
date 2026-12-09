@@ -11,6 +11,7 @@ import {
   crc32,
   getXrealModelName,
   isXrealDevice,
+  mapXrealImuToThreeFrame,
   parseImuPacket,
 } from './xreal-protocol';
 
@@ -112,5 +113,12 @@ describe('xreal-protocol', () => {
     expect(parsed!.gyroRadS[0]).toBeCloseTo(0.25, 5);
     expect(parsed!.gyroRadS[1]).toBeCloseTo(-0.5, 5);
     expect(parsed!.accelMS2[1]).toBeCloseTo(9.81, 4);
+  });
+
+  it('maps XREAL IMU sensor axes (180° around Y) into Three.js camera frame so pitch-up is positive', () => {
+    // Raw XREAL sensor looking up: negative raw X gyro, positive raw Z accel tilt
+    const mapped = mapXrealImuToThreeFrame([-0.8, 0.3, 0.2], [0.1, 9.5, 2.4]);
+    expect(mapped.gyroRadS).toEqual([0.8, 0.3, -0.2]);
+    expect(mapped.accelMS2).toEqual([-0.1, 9.5, -2.4]);
   });
 });

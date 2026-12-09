@@ -1081,6 +1081,8 @@ export const IPC_CHANNELS = {
   XREAL_OPENTRACK_START: 'xreal:opentrack-start',
   XREAL_OPENTRACK_STOP: 'xreal:opentrack-stop',
   XREAL_HEAD_POSE: 'xreal:head-pose',
+  /** Renderer → main: hydrate last known telemetry snapshot per vehicle for late-opening detached windows. */
+  TELEMETRY_GET_SNAPSHOT: 'telemetry:get-snapshot',
 } as const;
 
 export type IpcChannels = typeof IPC_CHANNELS[keyof typeof IPC_CHANNELS];

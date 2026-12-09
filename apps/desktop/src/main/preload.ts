@@ -3100,6 +3100,8 @@ const api = {
     ipcRenderer.on(IPC_CHANNELS.XREAL_HEAD_POSE, handler);
     return () => ipcRenderer.removeListener(IPC_CHANNELS.XREAL_HEAD_POSE, handler);
   },
+  getTelemetrySnapshot: (): Promise<Record<string, TelemetryBatch>> =>
+    ipcRenderer.invoke(IPC_CHANNELS.TELEMETRY_GET_SNAPSHOT),
 };
 
 // Expose to renderer

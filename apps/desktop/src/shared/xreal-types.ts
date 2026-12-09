@@ -24,6 +24,8 @@ export interface OpenArDisplayRequest {
   stereoMode?: SimStereoMode;
   /** Initial camera mode for the fullscreen AR window (defaults to 'fpv'). */
   cameraMode?: 'fpv' | 'chase' | 'orbit';
+  /** Active head-tracking source to seamlessly carry into the AR fullscreen window. */
+  headSource?: 'off' | 'webhid' | 'opentrack';
   /** Window title (localized by caller). */
   title?: string;
 }

@@ -10,7 +10,7 @@
 
 import { create } from 'zustand';
 import type { SimHeadTrackMode, SimStereoMode } from '../../shared/xreal-types';
-import { openTrackEulerToQuaternion, type HeadQuaternion } from '../ar/madgwick-ahrs';
+import { applyHeadAxisInversion, openTrackEulerToQuaternion, type HeadQuaternion } from '../ar/madgwick-ahrs';
 import type { XrealDisplayMode } from '../ar/xreal-protocol';
 import { XrealWebHidClient } from '../ar/xreal-webhid';
 
@@ -37,12 +37,16 @@ interface PersistedXrealSettings {
   stereoMode: SimStereoMode;
   eyeSepM: number;
   headTrackMode: SimHeadTrackMode;
+  invertPitch: boolean;
+  invertYaw: boolean;
 }
 
 const DEFAULT_SETTINGS: PersistedXrealSettings = {
   stereoMode: 'off',
   eyeSepM: 0.25,
   headTrackMode: 'horizon-lock',
+  invertPitch: false,
+  invertYaw: false,
 };
 
 function loadPersisted(): PersistedXrealSettings {
@@ -63,6 +67,8 @@ function loadPersisted(): PersistedXrealSettings {
         parsed.headTrackMode === 'full-bank' || parsed.headTrackMode === 'horizon-lock'
           ? parsed.headTrackMode
           : DEFAULT_SETTINGS.headTrackMode,
+      invertPitch: parsed.invertPitch === true,
+      invertYaw: parsed.invertYaw === true,
     };
   } catch {
     return DEFAULT_SETTINGS;
@@ -95,8 +101,10 @@ export interface XrealStoreState {
   stereoMode: SimStereoMode;
   eyeSepM: number;
   headTrackMode: SimHeadTrackMode;
+  invertPitch: boolean;
+  invertYaw: boolean;
 
-  connectWebHid: () => Promise<void>;
+  connectWebHid: (opts?: { silentOnly?: boolean }) => Promise<void>;
   startOpenTrack: (port?: number) => Promise<void>;
   disconnect: () => Promise<void>;
   recenter: () => void;
@@ -104,6 +112,8 @@ export interface XrealStoreState {
   setStereoMode: (mode: SimStereoMode) => void;
   setEyeSepM: (eyeSepM: number) => void;
   setHeadTrackMode: (mode: SimHeadTrackMode) => void;
+  setInvertPitch: (invert: boolean) => void;
+  setInvertYaw: (invert: boolean) => void;
 }
 
 // Singleton WebHID client & OpenTrack subscription outside React state
@@ -118,6 +128,9 @@ let openTrackLastRoll = 0;
 let openTrackCount = 0;
 let openTrackStatsMs = 0;
 const scratchQuat: HeadQuaternion = { x: 0, y: 0, z: 0, w: 1 };
+const scratchAdjustedQuat: HeadQuaternion = { x: 0, y: 0, z: 0, w: 1 };
+let cachedInvertPitch = false;
+let cachedInvertYaw = false;
 
 function clearHeadPoseRef(): void {
   xrealHeadPoseRef.x = 0;
@@ -131,6 +144,8 @@ function clearHeadPoseRef(): void {
 }
 
 const initial = loadPersisted();
+cachedInvertPitch = initial.invertPitch;
+cachedInvertYaw = initial.invertYaw;
 
 export const useXrealStore = create<XrealStoreState>((set, get) => ({
   source: 'off',
@@ -147,28 +162,33 @@ export const useXrealStore = create<XrealStoreState>((set, get) => ({
   stereoMode: initial.stereoMode,
   eyeSepM: initial.eyeSepM,
   headTrackMode: initial.headTrackMode,
+  invertPitch: initial.invertPitch,
+  invertYaw: initial.invertYaw,
 
-  connectWebHid: async () => {
+  connectWebHid: async (opts) => {
     set({ connecting: true, error: null });
     try {
       await get().disconnect();
       const client = new XrealWebHidClient({
         onPose: (q) => {
-          xrealHeadPoseRef.x = q.x;
-          xrealHeadPoseRef.y = q.y;
-          xrealHeadPoseRef.z = q.z;
-          xrealHeadPoseRef.w = q.w;
+          const adj = applyHeadAxisInversion(q, cachedInvertPitch, cachedInvertYaw, scratchAdjustedQuat);
+          xrealHeadPoseRef.x = adj.x;
+          xrealHeadPoseRef.y = adj.y;
+          xrealHeadPoseRef.z = adj.z;
+          xrealHeadPoseRef.w = adj.w;
           xrealHeadPoseRef.active = true;
         },
         onStats: ({ sampleHz, euler, calibrated }) => {
-          xrealHeadPoseRef.yawDeg = euler.yawDeg;
-          xrealHeadPoseRef.pitchDeg = euler.pitchDeg;
+          const yaw = cachedInvertYaw ? -euler.yawDeg : euler.yawDeg;
+          const pitch = cachedInvertPitch ? -euler.pitchDeg : euler.pitchDeg;
+          xrealHeadPoseRef.yawDeg = yaw;
+          xrealHeadPoseRef.pitchDeg = pitch;
           xrealHeadPoseRef.rollDeg = euler.rollDeg;
           set({
             sampleHz,
             calibrated,
-            yawDeg: Math.round(euler.yawDeg),
-            pitchDeg: Math.round(euler.pitchDeg),
+            yawDeg: Math.round(yaw),
+            pitchDeg: Math.round(pitch),
             rollDeg: Math.round(euler.rollDeg),
           });
         },
@@ -177,7 +197,7 @@ export const useXrealStore = create<XrealStoreState>((set, get) => ({
           set({ source: 'off', connected: false, sampleHz: 0 });
         },
       });
-      const res = await client.connect();
+      const res = await client.connect(opts);
       webHidClient = client;
       set({
         source: 'webhid',
@@ -222,8 +242,8 @@ export const useXrealStore = create<XrealStoreState>((set, get) => ({
         openTrackLastPitch = pose.pitchDeg;
         openTrackLastRoll = pose.rollDeg;
 
-        const relYaw = pose.yawDeg - openTrackRefYaw;
-        const relPitch = pose.pitchDeg - openTrackRefPitch;
+        const relYaw = (pose.yawDeg - openTrackRefYaw) * (cachedInvertYaw ? -1 : 1);
+        const relPitch = (pose.pitchDeg - openTrackRefPitch) * (cachedInvertPitch ? -1 : 1);
         const relRoll = pose.rollDeg - openTrackRefRoll;
 
         openTrackEulerToQuaternion(relYaw, relPitch, relRoll, scratchQuat);
@@ -337,20 +357,64 @@ export const useXrealStore = create<XrealStoreState>((set, get) => ({
   setStereoMode: (stereoMode: SimStereoMode) => {
     set({ stereoMode });
     const s = get();
-    savePersisted({ stereoMode, eyeSepM: s.eyeSepM, headTrackMode: s.headTrackMode });
+    savePersisted({
+      stereoMode,
+      eyeSepM: s.eyeSepM,
+      headTrackMode: s.headTrackMode,
+      invertPitch: s.invertPitch,
+      invertYaw: s.invertYaw,
+    });
   },
 
   setEyeSepM: (raw: number) => {
     const eyeSepM = Math.max(0.06, Math.min(1.5, Math.round(raw * 100) / 100));
     set({ eyeSepM });
     const s = get();
-    savePersisted({ stereoMode: s.stereoMode, eyeSepM, headTrackMode: s.headTrackMode });
+    savePersisted({
+      stereoMode: s.stereoMode,
+      eyeSepM,
+      headTrackMode: s.headTrackMode,
+      invertPitch: s.invertPitch,
+      invertYaw: s.invertYaw,
+    });
   },
 
   setHeadTrackMode: (headTrackMode: SimHeadTrackMode) => {
     set({ headTrackMode });
     const s = get();
-    savePersisted({ stereoMode: s.stereoMode, eyeSepM: s.eyeSepM, headTrackMode });
+    savePersisted({
+      stereoMode: s.stereoMode,
+      eyeSepM: s.eyeSepM,
+      headTrackMode,
+      invertPitch: s.invertPitch,
+      invertYaw: s.invertYaw,
+    });
+  },
+
+  setInvertPitch: (invertPitch: boolean) => {
+    cachedInvertPitch = invertPitch;
+    set({ invertPitch });
+    const s = get();
+    savePersisted({
+      stereoMode: s.stereoMode,
+      eyeSepM: s.eyeSepM,
+      headTrackMode: s.headTrackMode,
+      invertPitch,
+      invertYaw: s.invertYaw,
+    });
+  },
+
+  setInvertYaw: (invertYaw: boolean) => {
+    cachedInvertYaw = invertYaw;
+    set({ invertYaw });
+    const s = get();
+    savePersisted({
+      stereoMode: s.stereoMode,
+      eyeSepM: s.eyeSepM,
+      headTrackMode: s.headTrackMode,
+      invertPitch: s.invertPitch,
+      invertYaw,
+    });
   },
 }));
 
@@ -359,10 +423,14 @@ if (typeof window !== 'undefined') {
   window.addEventListener('storage', (ev) => {
     if (ev.key === STORAGE_KEY) {
       const next = loadPersisted();
+      cachedInvertPitch = next.invertPitch;
+      cachedInvertYaw = next.invertYaw;
       useXrealStore.setState({
         stereoMode: next.stereoMode,
         eyeSepM: next.eyeSepM,
         headTrackMode: next.headTrackMode,
+        invertPitch: next.invertPitch,
+        invertYaw: next.invertYaw,
       });
     }
   });

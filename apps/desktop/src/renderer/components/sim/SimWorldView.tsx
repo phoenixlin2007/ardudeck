@@ -233,12 +233,14 @@ export interface SimWorldViewProps {
   arFullscreen?: boolean;
   initialCameraMode?: SimCameraMode;
   initialStereoMode?: SimStereoMode;
+  initialHeadSource?: 'off' | 'webhid' | 'opentrack';
 }
 
 export default function SimWorldView({
   arFullscreen = false,
   initialCameraMode,
   initialStereoMode,
+  initialHeadSource,
 }: SimWorldViewProps = {}) {
   const { t } = useTranslation();
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -286,12 +288,23 @@ export default function SimWorldView({
   const [arToolbarVisible, setArToolbarVisible] = useState(!arFullscreen);
   const [arMenuOpen, setArMenuOpen] = useState(false);
 
-  // Apply initial stereo mode when launched via "Project to AR Display"
+  // Apply initial stereo mode & seamlessly reconnect head tracking when launched
+  // via "Project to AR Glasses (Fullscreen)".
   useEffect(() => {
     if (initialStereoMode) {
       useXrealStore.getState().setStereoMode(initialStereoMode);
     }
-  }, [initialStereoMode]);
+    if (initialHeadSource === 'webhid') {
+      const timer = setTimeout(() => {
+        void useXrealStore.getState().connectWebHid({ silentOnly: true });
+      }, 250);
+      return () => clearTimeout(timer);
+    }
+    if (initialHeadSource === 'opentrack') {
+      void useXrealStore.getState().startOpenTrack(4242);
+    }
+    return undefined;
+  }, [initialStereoMode, initialHeadSource]);
 
   // Keyboard shortcuts: R = recenter AR head pose, Esc = exit AR fullscreen
   useEffect(() => {

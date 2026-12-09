@@ -156,6 +156,8 @@
       "hardwareSwitchHint": "提示：也可长按眼镜亮度「+」键 2 秒直接切换 2D / 3840×1080 3D SBS。",
       "headTracking": "3DoF 头部追踪",
       "horizonLock": "水平稳定 (防晕)",
+      "invertPitch": "反转俯仰",
+      "invertYaw": "反转左右",
       "projectFullscreen": "投放到 AR 眼镜全屏",
       "recenter": "归零视角 (R)",
       "stereoDepth": "立体景深（眼距）",

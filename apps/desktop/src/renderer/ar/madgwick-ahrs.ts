@@ -304,3 +304,51 @@ export function openTrackEulerToQuaternion(
   }
   return { x, y, z, w };
 }
+
+/**
+ * Optionally invert pitch and/or yaw on a relative Three.js head quaternion
+ * without cross-coupling axes (uses YXZ intrinsic Euler decomposition).
+ * Zero-cost pass-through when both flags are false.
+ */
+export function applyHeadAxisInversion(
+  q: HeadQuaternion,
+  invertPitch: boolean,
+  invertYaw: boolean,
+  out?: HeadQuaternion,
+): HeadQuaternion {
+  if (!invertPitch && !invertYaw) {
+    if (out) {
+      out.x = q.x;
+      out.y = q.y;
+      out.z = q.z;
+      out.w = q.w;
+      return out;
+    }
+    return { x: q.x, y: q.y, z: q.z, w: q.w };
+  }
+  const e = quaternionToEulerDeg(q);
+  const yaw = (invertYaw ? -e.yawDeg : e.yawDeg) * DEG_TO_RAD * 0.5;
+  const pitch = (invertPitch ? -e.pitchDeg : e.pitchDeg) * DEG_TO_RAD * 0.5;
+  const roll = e.rollDeg * DEG_TO_RAD * 0.5;
+
+  const cy = Math.cos(yaw);
+  const sy = Math.sin(yaw);
+  const cx = Math.cos(pitch);
+  const sx = Math.sin(pitch);
+  const cz = Math.cos(roll);
+  const sz = Math.sin(roll);
+
+  const w = cy * cx * cz + sy * sx * sz;
+  const x = cy * sx * cz + sy * cx * sz;
+  const y = sy * cx * cz - cy * sx * sz;
+  const z = cy * cx * sz - sy * sx * cz;
+
+  if (out) {
+    out.x = x;
+    out.y = y;
+    out.z = z;
+    out.w = w;
+    return out;
+  }
+  return { x, y, z, w };
+}

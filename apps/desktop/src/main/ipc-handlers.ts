@@ -1242,6 +1242,9 @@ const pendingMavlinkData: Uint8Array[] = [];
 // never corrupts the primary vehicle's telemetry. `'__primary__'` is used
 // before the primary transport is registered (early bytes during connect).
 let mavlinkTelemetryBatches: Record<string, Record<string, unknown>> = {};
+// Accumulated latest telemetry snapshot per vehicle so late-opening detached
+// windows (e.g. AR glasses fullscreen SimWorld) immediately have GPS/position/attitude.
+let latestTelemetrySnapshot: Record<string, Record<string, unknown>> = {};
 let mavlinkBatchTimer: NodeJS.Timeout | null = null;
 // Source vehicleKey for the packet currently being parsed. Set at the top of
 // parseTelemetry and read by queueMavlinkTelemetry; safe because parseTelemetry
@@ -1309,8 +1312,11 @@ function resetRcChannelState(): void {
 }
 
 function queueMavlinkTelemetry(mainWindow: BrowserWindow, fields: Record<string, unknown>, vehicleKey?: string) {
-  const batch = (mavlinkTelemetryBatches[vehicleKey ?? parseVehicleKey] ??= {});
+  const key = vehicleKey ?? parseVehicleKey;
+  const batch = (mavlinkTelemetryBatches[key] ??= {});
   Object.assign(batch, fields);
+  const snap = (latestTelemetrySnapshot[key] ??= {});
+  Object.assign(snap, fields);
   if (!mavlinkBatchTimer) {
     mavlinkBatchTimer = setTimeout(() => {
       // One TELEMETRY_BATCH per vehicle, tagged so the renderer routes it to the
@@ -2017,6 +2023,8 @@ function createBackgroundDiscoveryHandler(
     flushTimer = setTimeout(() => {
       flushTimer = null;
       for (const [vehicleKey, fields] of telBatches) {
+        const snap = (latestTelemetrySnapshot[vehicleKey] ??= {});
+        Object.assign(snap, fields);
         safeSend(mainWindow, IPC_CHANNELS.TELEMETRY_BATCH, { ...fields, __vehicleKey: vehicleKey });
       }
       telBatches.clear();
@@ -5470,6 +5478,7 @@ export function setupIpcHandlers(mainWindow: BrowserWindow): void {
         mavlinkBatchTimer = null;
         mavlinkTelemetryBatches = {};
       }
+      latestTelemetrySnapshot = {};
       currentTransport = null;
       mavlinkParser = null;
       resetMavlinkDiagCache();
@@ -5992,6 +6001,7 @@ export function setupIpcHandlers(mainWindow: BrowserWindow): void {
         mavlinkBatchTimer = null;
         mavlinkTelemetryBatches = {};
       }
+      latestTelemetrySnapshot = {};
       if (legacyStreamFallbackTimeout) {
         clearTimeout(legacyStreamFallbackTimeout);
         legacyStreamFallbackTimeout = null;
@@ -7507,6 +7517,15 @@ export function setupIpcHandlers(mainWindow: BrowserWindow): void {
   // Current connection state — lets detached windows opened after connect (which
   // missed the one-shot CONNECTION_STATE broadcast) hydrate on mount.
   ipcMain.handle(IPC_CHANNELS.CONNECTION_GET_STATE, async (): Promise<ConnectionState> => connectionStateForRenderer());
+  // Latest telemetry snapshot per vehicle — lets newly opened detached windows
+  // (such as fullscreen AR SimWorld) immediately render existing GPS/position/attitude.
+  ipcMain.handle(IPC_CHANNELS.TELEMETRY_GET_SNAPSHOT, async (): Promise<Record<string, Record<string, unknown>>> => {
+    const copy: Record<string, Record<string, unknown>> = {};
+    for (const [k, v] of Object.entries(latestTelemetrySnapshot)) {
+      copy[k] = { ...v };
+    }
+    return copy;
+  });
 
   // Telemetry stream rate control (MAVLink only)
   /**

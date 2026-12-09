@@ -280,3 +280,26 @@ export function parseImuPacket(
     format: 'int24',
   };
 }
+
+/**
+ * Transform raw XREAL Air / Air 2 / Air 2 Pro IMU axes into the Three.js
+ * right-handed camera frame (+X right, +Y up, -Z forward).
+ *
+ * The XREAL IMU is mounted 180° around +Y relative to the Three.js camera
+ * frame (raw +X points left, raw +Y points up, raw +Z points forward).
+ * Applying (-x, +y, -z) to BOTH gyro and accel keeps the right-handed frame
+ * and gravity vector physically consistent so pitching the head UP yields
+ * positive pitch (+X rotation) and looking UP moves the FPV view UP.
+ */
+export function mapXrealImuToThreeFrame(
+  gyroRadS: readonly [number, number, number],
+  accelMS2: readonly [number, number, number],
+): {
+  gyroRadS: [number, number, number];
+  accelMS2: [number, number, number];
+} {
+  return {
+    gyroRadS: [-gyroRadS[0], gyroRadS[1], -gyroRadS[2]],
+    accelMS2: [-accelMS2[0], accelMS2[1], -accelMS2[2]],
+  };
+}

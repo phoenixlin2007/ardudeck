@@ -12,6 +12,7 @@ import {
   buildImuStartCommand,
   buildSetDisplayModeCommand,
   getXrealModelName,
+  mapXrealImuToThreeFrame,
   parseImuPacket,
   type XrealDisplayMode,
 } from './xreal-protocol';
@@ -122,7 +123,7 @@ export class XrealWebHidClient {
     this.callbacks = callbacks;
   }
 
-  public async connect(): Promise<XrealConnectResult> {
+  public async connect(opts?: { silentOnly?: boolean }): Promise<XrealConnectResult> {
     const hid = getWebHid();
     if (!hid) {
       throw new Error('WebHID is not supported in this environment'); // i18n-exempt
@@ -130,8 +131,11 @@ export class XrealWebHidClient {
 
     await this.disconnect();
 
-    // Request user/session permission for XREAL VID 0x3318
-    const requested = await hid.requestDevice({ filters: [{ vendorId: XREAL_VID }] });
+    // When auto-reconnecting (e.g. seamlessly carrying head tracking into a newly
+    // spawned AR fullscreen window), use already-permitted devices without a user gesture.
+    const requested = opts?.silentOnly
+      ? []
+      : await hid.requestDevice({ filters: [{ vendorId: XREAL_VID }] });
     // Also check all granted XREAL interfaces (IMU + MCU live on sibling HID interfaces)
     const granted = await hid.getDevices();
     const combined = [...requested];
@@ -225,9 +229,10 @@ export class XrealWebHidClient {
     if (!sample) return;
     this.prevTimestampNs = sample.timestampNs;
 
-    // Map XREAL IMU axes to Three.js right-handed frame (+X right, +Y up, -Z forward)
-    const [gx, gy, gz] = sample.gyroRadS;
-    const [ax, ay, az] = sample.accelMS2;
+    // Map XREAL IMU axes (180° around +Y from camera frame) to Three.js (+X right, +Y up, -Z forward)
+    const mapped = mapXrealImuToThreeFrame(sample.gyroRadS, sample.accelMS2);
+    const [gx, gy, gz] = mapped.gyroRadS;
+    const [ax, ay, az] = mapped.accelMS2;
     this.ahrs.update(gx, gy, gz, ax, ay, az, sample.dtSec);
 
     this.ahrs.getRelativeQuaternion(this.scratchQuat);

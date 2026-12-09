@@ -156,6 +156,8 @@
       "hardwareSwitchHint": "Tipp: Helligkeit «+» an der Brille 2 s halten, um 2D / 3840×1080 3D SBS direkt umzuschalten.",
       "headTracking": "3DoF-Headtracking",
       "horizonLock": "Horizont-Stabil",
+      "invertPitch": "Neigen umkehren",
+      "invertYaw": "Drehen umkehren",
       "projectFullscreen": "Auf AR-Brille projizieren (Vollbild)",
       "recenter": "Zentrieren (R)",
       "stereoDepth": "Stereo-Tiefe (Augenabstand)",

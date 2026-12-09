@@ -230,9 +230,10 @@ export function openDetachedWindow(req: OpenDetachedRequest): string {
 
   win.webContents.on('render-process-gone', (_event, details) => {
     console.error(`[WindowManager] Detached window "${id}" renderer exited: reason=${details.reason} exitCode=${details.exitCode}`);
-    detached.delete(id);
+    const isCurrent = detached.get(id)?.win === win;
+    if (isCurrent) detached.delete(id);
     if (!win.isDestroyed()) win.destroy();
-    if (isWindowSendable(mainWindow)) {
+    if (isCurrent && isWindowSendable(mainWindow)) {
       mainWindow.webContents.send(IPC_CHANNELS.WINDOW_DETACHED_CLOSED, id);
     }
   });
@@ -273,11 +274,15 @@ export function openDetachedWindow(req: OpenDetachedRequest): string {
   win.once('ready-to-show', persist);
 
   win.on('closed', () => {
-    detached.delete(id);
-    const list = workspaceStore.get('detachedWindows', []);
-    workspaceStore.set('detachedWindows', list.filter((w) => w.id !== id));
-    if (isWindowSendable(mainWindow)) {
-      mainWindow.webContents.send(IPC_CHANNELS.WINDOW_DETACHED_CLOSED, id);
+    // Only evict if this window is still the active entry for `id` (prevents a
+    // closing normal window from deleting a freshly spawned AR fullscreen window).
+    if (detached.get(id)?.win === win) {
+      detached.delete(id);
+      const list = workspaceStore.get('detachedWindows', []);
+      workspaceStore.set('detachedWindows', list.filter((w) => w.id !== id));
+      if (isWindowSendable(mainWindow)) {
+        mainWindow.webContents.send(IPC_CHANNELS.WINDOW_DETACHED_CLOSED, id);
+      }
     }
   });
 
@@ -335,10 +340,14 @@ export function openArDisplayWindow(req: OpenArDisplayRequest = {}): OpenArDispl
     displays[0]!;
 
   // Close any existing detached sim-world so we don't run two heavy WebGL scenes.
+  // Delete from map BEFORE closing so its async 'closed' event cannot delete the new window.
   const id = buildWindowId('sim-world');
   const existing = detached.get(id);
-  if (existing && !existing.win.isDestroyed()) {
-    existing.win.close();
+  if (existing) {
+    detached.delete(id);
+    if (!existing.win.isDestroyed()) {
+      existing.win.close();
+    }
   }
 
   const preload = preloadPath();
@@ -366,6 +375,7 @@ export function openArDisplayWindow(req: OpenArDisplayRequest = {}): OpenArDispl
     arFullscreen: true,
     initialCameraMode: req.cameraMode ?? 'fpv',
     initialStereoMode: req.stereoMode ?? (target.isLikelyArSbs ? 'sbs-full' : 'sbs-half'),
+    ...(req.headSource && req.headSource !== 'off' ? { initialHeadSource: req.headSource } : {}),
   };
 
   const params = new URLSearchParams();
@@ -392,9 +402,10 @@ export function openArDisplayWindow(req: OpenArDisplayRequest = {}): OpenArDispl
 
   win.webContents.on('render-process-gone', (_event, details) => {
     console.error(`[WindowManager] AR window "${id}" renderer exited: reason=${details.reason} exitCode=${details.exitCode}`);
-    detached.delete(id);
+    const isCurrent = detached.get(id)?.win === win;
+    if (isCurrent) detached.delete(id);
     if (!win.isDestroyed()) win.destroy();
-    if (isWindowSendable(mainWindow)) {
+    if (isCurrent && isWindowSendable(mainWindow)) {
       mainWindow.webContents.send(IPC_CHANNELS.WINDOW_DETACHED_CLOSED, id);
     }
   });
@@ -409,9 +420,11 @@ export function openArDisplayWindow(req: OpenArDisplayRequest = {}): OpenArDispl
   detached.set(id, reg);
 
   win.on('closed', () => {
-    detached.delete(id);
-    if (isWindowSendable(mainWindow)) {
-      mainWindow.webContents.send(IPC_CHANNELS.WINDOW_DETACHED_CLOSED, id);
+    if (detached.get(id)?.win === win) {
+      detached.delete(id);
+      if (isWindowSendable(mainWindow)) {
+        mainWindow.webContents.send(IPC_CHANNELS.WINDOW_DETACHED_CLOSED, id);
+      }
     }
   });
 

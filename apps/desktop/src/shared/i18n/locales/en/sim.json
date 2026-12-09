@@ -156,6 +156,8 @@
       "hardwareSwitchHint": "Tip: Hold the glasses Brightness + button for 2s to toggle 2D / 3840×1080 3D SBS directly.",
       "headTracking": "3DoF Head Tracking",
       "horizonLock": "Horizon Lock",
+      "invertPitch": "Invert Pitch",
+      "invertYaw": "Invert Yaw",
       "projectFullscreen": "Project to AR Glasses (Fullscreen)",
       "recenter": "Recenter (R)",
       "stereoDepth": "Stereo Depth (Eye Sep)",
