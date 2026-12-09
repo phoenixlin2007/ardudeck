@@ -87,6 +87,7 @@ import { ProfileApplyOverlay } from './components/settings/vehicle-profile/Profi
 import { ParameterCompareModalRoot } from './components/parameters/ParameterCompareModalRoot';
 import { WiringCheckPrompt } from './components/parameters/WiringCheckPrompt';
 import { GlobalTooltip } from './components/GlobalTooltip';
+import { ArProjectionBanner } from './components/sim/ArProjectionBanner';
 import { ActivityIndicator } from './components/ui/ActivityIndicator';
 import type { ElectronAPI } from '../main/preload';
 import type { LegacyStreamConsentRequest } from '../shared/ipc-channels';
@@ -1278,6 +1279,7 @@ function App() {
     <AppTourProvider>
     <AppShell>
       <GlobalTooltip />
+      <ArProjectionBanner />
       <ActivityIndicator />
       <SitlAutoApplyWatcher />
       <ProfileApplyOverlay />

@@ -447,8 +447,15 @@ app.whenReady().then(() => {
   });
   session.defaultSession.on('select-hid-device', (event, details, callback) => {
     event.preventDefault();
-    const xrealList = details.deviceList.filter((d) => d.vendorId === XREAL_VENDOR_ID);
-    if (xrealList.length === 0) {
+    const allXreal = details.deviceList.filter((d) => d.vendorId === XREAL_VENDOR_ID);
+    // Prefer non-Consumer-Control interfaces (e.g. usagePage 0x0041 64B IMU + MCU)
+    const xrealList = allXreal.filter((d) => {
+      const cols = (d as unknown as { collections?: Array<{ usagePage?: number }> }).collections;
+      if (!cols || cols.length === 0) return true;
+      return !cols.every((c) => c.usagePage === 0x000c);
+    });
+    const candidates = xrealList.length > 0 ? xrealList : allXreal;
+    if (candidates.length === 0) {
       callback('');
       return;
     }
@@ -458,10 +465,10 @@ app.whenReady().then(() => {
       seen = new Set<string>();
       selectedXrealIdsByFrame.set(frameKey, seen);
     }
-    let next = xrealList.find((d) => !seen.has(d.deviceId));
+    let next = candidates.find((d) => !seen.has(d.deviceId));
     if (!next) {
-      for (const d of xrealList) seen.delete(d.deviceId);
-      next = xrealList[0]!;
+      for (const d of candidates) seen.delete(d.deviceId);
+      next = candidates[0]!;
     }
     seen.add(next.deviceId);
     callback(next.deviceId);

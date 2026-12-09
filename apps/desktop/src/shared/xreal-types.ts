@@ -5,7 +5,7 @@
 
 export type SimStereoMode = 'off' | 'sbs-full' | 'sbs-half';
 
-export type SimHeadTrackMode = 'horizon-lock' | 'full-bank';
+export type SimHeadTrackMode = 'fixed' | 'horizon-lock' | 'full-bank';
 
 export interface ArDisplayInfo {
   id: number;

@@ -89,14 +89,14 @@ let nextRequestId = 1;
 /**
  * Build a 64-byte XREAL MCU HID command packet (Little-Endian).
  *
- * Frame layout:
+ * Frame layout (matches XREAL Air / Air 2 / Air 2 Pro MCU protocol):
  *   [0]      0xfd header
  *   [1..4]   CRC32 over bytes [5 .. 5 + length)
  *   [5..6]   length = 17 + payload.length (uint16 LE)
  *   [7..10]  requestId (uint32 LE)
- *   [11..18] timestamp (uint64 LE, 0)
- *   [19..20] cmdId (uint16 LE)
- *   [21]     reserved (0x00)
+ *   [11..14] timestamp (uint32 LE, 0)
+ *   [15..16] cmdId (uint16 LE)
+ *   [17..21] reserved (5 zero bytes)
  *   [22..]   payload
  */
 export function buildMcuCommand(
@@ -117,9 +117,9 @@ export function buildMcuCommand(
   pkt[0] = XREAL_MCU_HEADER;
   view.setUint16(5, length, true);
   view.setUint32(7, reqId, true);
-  // [11..18] timestamp left as 0
-  view.setUint16(19, cmdId & 0xffff, true);
-  pkt[21] = 0x00;
+  // [11..14] timestamp left as 0
+  view.setUint16(15, cmdId & 0xffff, true);
+  // [17..21] reserved left as 0
   pkt.set(payload, 22);
 
   const checksum = crc32(pkt, 5, 5 + length);
@@ -137,21 +137,58 @@ export function buildGetDisplayModeCommand(requestId?: number): Uint8Array {
   return buildMcuCommand(XREAL_MCU_CMD.GET_DISPLAY_MODE, new Uint8Array(0), requestId);
 }
 
+export interface XrealMcuReply {
+  cmdId: number;
+  requestId: number;
+  status: number;
+  payload: Uint8Array;
+}
+
 /**
- * Build the 64-byte IMU stream activation packet (command 0x19, enable = 1).
+ * Strictly validate and parse an incoming 64-byte XREAL MCU reply packet.
+ * Verifies header 0xfd, length bounds (17..59), AND exact IEEE CRC-32 match so
+ * unrelated sibling HID streams (e.g. Air 2 Pro Aux counter packets whose first
+ * byte periodically rolls over to 0xfd) can never be mistaken for the MCU.
+ */
+export function parseMcuReply(raw: DataView | Uint8Array): XrealMcuReply | null {
+  const bytes =
+    raw instanceof DataView
+      ? new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength)
+      : raw;
+  if (bytes.byteLength < 22 || bytes[0] !== XREAL_MCU_HEADER) return null;
+
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const length = view.getUint16(5, true);
+  if (length < 17 || 5 + length > bytes.byteLength) return null;
+
+  const expectedCrc = view.getUint32(1, true);
+  const actualCrc = crc32(bytes, 5, 5 + length);
+  if (expectedCrc !== actualCrc) return null;
+
+  const requestId = view.getUint32(7, true);
+  const cmdId = view.getUint16(15, true);
+  const payloadLen = length - 17;
+  const payload = bytes.slice(22, 22 + payloadLen);
+  const status = payload.length > 0 ? payload[0]! : 0;
+
+  return { cmdId, requestId, status, payload };
+}
+
+/**
+ * Build the 64-byte IMU stream activation packet (command 0x19, enable = 1/0)
+ * with dynamic CRC-32 checksum over bytes [5..9).
  * Compatible with XREAL Air / Air 2 / Air 2 Pro HID IMU interface.
  */
 export function buildImuStartCommand(enable = true): Uint8Array {
   const pkt = new Uint8Array(XREAL_HID_PACKET_SIZE);
+  const view = new DataView(pkt.buffer);
   pkt[0] = 0xaa;
-  pkt[1] = 0xc5;
-  pkt[2] = 0xd1;
-  pkt[3] = 0x21;
-  pkt[4] = 0x42;
   pkt[5] = 0x04;
   pkt[6] = 0x00;
   pkt[7] = 0x19;
   pkt[8] = enable ? 0x01 : 0x00;
+  const checksum = crc32(pkt, 5, 9);
+  view.setUint32(1, checksum, true);
   return pkt;
 }
 
@@ -285,11 +322,12 @@ export function parseImuPacket(
  * Transform raw XREAL Air / Air 2 / Air 2 Pro IMU axes into the Three.js
  * right-handed camera frame (+X right, +Y up, -Z forward).
  *
- * The XREAL IMU is mounted 180° around +Y relative to the Three.js camera
- * frame (raw +X points left, raw +Y points up, raw +Z points forward).
- * Applying (-x, +y, -z) to BOTH gyro and accel keeps the right-handed frame
- * and gravity vector physically consistent so pitching the head UP yields
- * positive pitch (+X rotation) and looking UP moves the FPV view UP.
+ * Verified against both `badicsalex/ar-drivers-rs` (`nreal_air.rs`) and live
+ * XREAL Air 2 Pro (PID 0x0432) hardware telemetry (gravity = +1g on raw +Z):
+ *   Three.js +X (right / pitch up) = -raw_x
+ *   Three.js +Y (up / yaw left)    = +raw_z
+ *   Three.js +Z (back / roll CCW)  = +raw_y
+ * Determinant = +1 (proper right-handed rotation; gyro & accel stay aligned).
  */
 export function mapXrealImuToThreeFrame(
   gyroRadS: readonly [number, number, number],
@@ -299,7 +337,7 @@ export function mapXrealImuToThreeFrame(
   accelMS2: [number, number, number];
 } {
   return {
-    gyroRadS: [-gyroRadS[0], gyroRadS[1], -gyroRadS[2]],
-    accelMS2: [-accelMS2[0], accelMS2[1], -accelMS2[2]],
+    gyroRadS: [-gyroRadS[0], gyroRadS[2], gyroRadS[1]],
+    accelMS2: [-accelMS2[0], accelMS2[2], accelMS2[1]],
   };
 }

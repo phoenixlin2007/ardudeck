@@ -1360,7 +1360,7 @@ export function createSimWorldScene(canvas: HTMLCanvasElement): SimWorldScene {
       // FPV: nose-cam. When AR head tracking is active, compose vehicle attitude
       // (yaw-only in horizon-lock, full attitude in full-bank) with relative head
       // quaternion and use high-frequency slerp to keep AR latency minimal.
-      if (headPoseActive) {
+      if (headPoseActive && headTrackMode !== 'fixed') {
         computeFpvHeadTrackedQuaternion(
           v.group.quaternion,
           v.group.rotation.y,

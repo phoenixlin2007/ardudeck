@@ -15,12 +15,14 @@ import { useXrealStore } from '../../stores/xreal-store';
 export interface SimArGlassesControlProps {
   arFullscreen?: boolean;
   onEnsureFpv?: () => void;
+  onExitFullscreen?: () => void;
   onOpenChange?: (open: boolean) => void;
 }
 
 export function SimArGlassesControl({
   arFullscreen = false,
   onEnsureFpv,
+  onExitFullscreen,
   onOpenChange,
 }: SimArGlassesControlProps) {
   const { t } = useTranslation();
@@ -34,6 +36,7 @@ export function SimArGlassesControl({
   const deviceName = useXrealStore((s) => s.deviceName);
   const hasImu = useXrealStore((s) => s.hasImu);
   const hasMcu = useXrealStore((s) => s.hasMcu);
+  const hardwareModeId = useXrealStore((s) => s.hardwareModeId);
   const sampleHz = useXrealStore((s) => s.sampleHz);
   const calibrated = useXrealStore((s) => s.calibrated);
   const error = useXrealStore((s) => s.error);
@@ -73,18 +76,42 @@ export function SimArGlassesControl({
     onOpenChange?.(false);
   };
 
+  const refreshDisplays = async () => {
+    try {
+      const list = await window.electronAPI?.listDisplays?.();
+      if (Array.isArray(list)) setDisplays(list);
+      return list ?? [];
+    } catch {
+      return [];
+    }
+  };
+
   useEffect(() => {
     if (!open) return;
     let cancelled = false;
-    window.electronAPI?.listDisplays?.()
-      .then((list) => {
-        if (!cancelled && Array.isArray(list)) setDisplays(list);
-      })
-      .catch(() => undefined);
+    const poll = () => {
+      window.electronAPI?.listDisplays?.()
+        .then((list) => {
+          if (!cancelled && Array.isArray(list)) setDisplays(list);
+        })
+        .catch(() => undefined);
+    };
+    poll();
+    // Refresh while popover is open so OS DisplayPort resolution changes
+    // (1920x1080 <-> 3840x1080) appear immediately after switching modes.
+    const timer = setInterval(poll, 1500);
     return () => {
       cancelled = true;
+      clearInterval(timer);
     };
   }, [open]);
+
+  const handleSetGlassesDisplayMode = async (mode: XrealDisplayMode) => {
+    await setGlassesDisplayMode(mode);
+    setTimeout(() => void refreshDisplays(), 1500);
+    setTimeout(() => void refreshDisplays(), 3200);
+    setTimeout(() => void refreshDisplays(), 4800);
+  };
 
   const handleConnectWebHid = async () => {
     await connectWebHid();
@@ -96,18 +123,66 @@ export function SimArGlassesControl({
     onEnsureFpv?.();
   };
 
+  const handleSelectStereoMode = async (mode: SimStereoMode) => {
+    setStereoMode(mode);
+    // When XREAL glasses are connected over WebHID, automatically switch their
+    // hardware display mode too so selecting Full-SBS / Half-SBS / 2D immediately
+    // puts the glasses into matching 3840x1080 3D / Half-SBS / 2D 1080p mode.
+    if (source === 'webhid' && hasMcu) {
+      const targetHw: XrealDisplayMode =
+        mode === 'off' ? '2d-60' : mode === 'sbs-half' ? 'sbs-half-60' : 'sbs-full-60';
+      const alreadySbsFull = hardwareModeId === 3 || hardwareModeId === 4 || hardwareModeId === 9;
+      if (
+        (mode === 'sbs-full' && alreadySbsFull) ||
+        (mode === 'sbs-half' && hardwareModeId === 8) ||
+        (mode === 'off' && (hardwareModeId === 1 || hardwareModeId === 10 || hardwareModeId === 11))
+      ) {
+        return;
+      }
+      await handleSetGlassesDisplayMode(targetHw);
+    }
+  };
+
   const handleProjectArDisplay = async () => {
     if (!window.electronAPI?.openArDisplay) return;
     setLaunching(true);
     try {
       const activeSource = source;
+      // Respect the user's chosen stereo mode! If they selected 2D ('off'),
+      // project in 2D rather than silently overriding back to Full-SBS.
+      const targetStereo: SimStereoMode = stereoMode;
+      if (activeSource === 'webhid' && hasMcu) {
+        const alreadySbsFull = hardwareModeId === 3 || hardwareModeId === 4 || hardwareModeId === 9;
+        const already2d = hardwareModeId === 1 || hardwareModeId === 10 || hardwareModeId === 11;
+        let switched = false;
+        if (targetStereo === 'sbs-full' && !alreadySbsFull) {
+          await setGlassesDisplayMode('sbs-full-60');
+          switched = true;
+        } else if (targetStereo === 'sbs-half' && hardwareModeId !== 8) {
+          await setGlassesDisplayMode('sbs-half-60');
+          switched = true;
+        } else if (targetStereo === 'off' && !already2d) {
+          await setGlassesDisplayMode('2d-60');
+          switched = true;
+        }
+        if (switched) {
+          // Wait until OS finishes DisplayPort EDID re-enumeration (up to 4.5s)
+          const wantSbs = targetStereo === 'sbs-full';
+          for (let attempt = 0; attempt < 11; attempt++) {
+            await new Promise((r) => setTimeout(r, 400));
+            const list = await refreshDisplays();
+            const ext = list.find((d) => !d.isPrimary);
+            if (ext && ext.isLikelyArSbs === wantSbs) break;
+          }
+        }
+      }
       // Release local WebHID handle before spawning the AR fullscreen window so
-      // Windows lets the new window open the XREAL HID interfaces immediately.
+      // Windows/macOS lets the new window open the XREAL HID interfaces immediately.
       if (activeSource === 'webhid') {
         await disconnect();
       }
       await window.electronAPI.openArDisplay({
-        stereoMode: stereoMode === 'off' ? 'sbs-full' : stereoMode,
+        stereoMode: targetStereo,
         cameraMode: 'fpv',
         headSource: activeSource,
         title: t('sim:worldView.ar.windowTitle'),
@@ -227,7 +302,7 @@ export function SimArGlassesControl({
                         IMU {hasImu ? '✓' : '✗'} · MCU {hasMcu ? '✓' : '✗'}
                       </span>
                     )}
-                    {!calibrated && (
+                    {!calibrated && sampleHz > 0 && (
                       <span className="text-amber-300">{t('sim:worldView.ar.calibrating')}</span>
                     )}
                   </div>
@@ -265,6 +340,7 @@ export function SimArGlassesControl({
               <div className="flex overflow-hidden rounded-md border border-subtle">
                 {(
                   [
+                    { id: 'fixed', label: t('sim:worldView.ar.fixedView') },
                     { id: 'horizon-lock', label: t('sim:worldView.ar.horizonLock') },
                     { id: 'full-bank', label: t('sim:worldView.ar.fullBank') },
                   ] as Array<{ id: SimHeadTrackMode; label: string }>
@@ -273,9 +349,11 @@ export function SimArGlassesControl({
                     key={opt.id}
                     type="button"
                     onClick={() => setHeadTrackMode(opt.id)}
-                    className={`flex-1 px-2 py-1 text-[11px] font-medium transition-colors ${
+                    className={`flex-1 px-1.5 py-1 text-[11px] font-medium transition-colors ${
                       headTrackMode === opt.id
-                        ? 'bg-blue-600 text-white'
+                        ? opt.id === 'fixed'
+                          ? 'bg-amber-600 text-white'
+                          : 'bg-blue-600 text-white'
                         : 'bg-surface-raised text-content-secondary hover:text-content'
                     }`}
                   >
@@ -321,7 +399,7 @@ export function SimArGlassesControl({
                   <button
                     key={opt.id}
                     type="button"
-                    onClick={() => setStereoMode(opt.id)}
+                    onClick={() => void handleSelectStereoMode(opt.id)}
                     className={`flex-1 px-1.5 py-1 text-[11px] font-medium transition-colors ${
                       stereoMode === opt.id
                         ? 'bg-sky-600 text-white'
@@ -371,7 +449,7 @@ export function SimArGlassesControl({
                     key={btn.mode}
                     type="button"
                     disabled={source !== 'webhid'}
-                    onClick={() => void setGlassesDisplayMode(btn.mode)}
+                    onClick={() => void handleSetGlassesDisplayMode(btn.mode)}
                     className="flex-1 rounded border border-subtle bg-surface-raised px-1.5 py-1 text-[11px] font-medium text-content-secondary transition-colors hover:text-content disabled:cursor-not-allowed disabled:opacity-40"
                   >
                     {btn.label}
@@ -392,7 +470,7 @@ export function SimArGlassesControl({
                   onClick={() => void handleProjectArDisplay()}
                   className="w-full rounded-md bg-blue-600 px-2.5 py-1.5 text-center text-xs font-medium text-white transition-colors hover:bg-blue-500 disabled:opacity-50"
                 >
-                  {t('sim:worldView.ar.projectFullscreen')}
+                  {t('sim:worldView.ar.projectFullscreen')} ({stereoMode === 'off' ? t('sim:worldView.ar.stereoOff') : stereoMode === 'sbs-full' ? t('sim:worldView.ar.stereoFull') : t('sim:worldView.ar.stereoHalf')})
                 </button>
                 {arDisplayMatch && (
                   <div className="mt-1 truncate text-[10px] text-content-tertiary">
@@ -410,7 +488,7 @@ export function SimArGlassesControl({
               <div className="border-t border-subtle pt-2">
                 <button
                   type="button"
-                  onClick={() => window.close()}
+                  onClick={() => (onExitFullscreen ? onExitFullscreen() : window.close())}
                   className="w-full rounded-md border border-rose-500/40 bg-rose-500/15 px-2.5 py-1.5 text-center text-xs font-medium text-rose-300 transition-colors hover:bg-rose-500/25"
                 >
                   {t('sim:worldView.ar.exitFullscreen')}

@@ -443,7 +443,12 @@ export function openArDisplayWindow(req: OpenArDisplayRequest = {}): OpenArDispl
 
 export function closeDetachedWindow(id: string): void {
   const reg = detached.get(id);
-  if (reg && !reg.win.isDestroyed()) reg.win.close();
+  if (reg && !reg.win.isDestroyed()) {
+    if (process.platform === 'darwin' && reg.win.isSimpleFullScreen()) {
+      reg.win.setSimpleFullScreen(false);
+    }
+    reg.win.close();
+  }
 }
 
 export function listDetachedWindows(): DetachedWindowInfo[] {

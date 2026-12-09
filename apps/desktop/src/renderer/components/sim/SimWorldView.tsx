@@ -15,7 +15,7 @@ import { useTelemetryStore } from '../../stores/telemetry-store';
 import { useSmoothTelemetry } from '../../perf/render-governor';
 import { createSimWorldScene, type SimWorldScene, type SimCameraMode, type SimVehicleFrame, type SimObstacle, type SimWaypoint, type SimStereoMode } from './sim-world-scene';
 import { SimArGlassesControl } from './SimArGlassesControl';
-import { useXrealStore, xrealHeadPoseRef } from '../../stores/xreal-store';
+import { registerArWindowExitHandler, useXrealStore, xrealHeadPoseRef } from '../../stores/xreal-store';
 import { FlightControlPanel } from '../panels/FlightControlPanel';
 import ObstaclePanel from './ObstaclePanel';
 import SimTestPanel from './SimTestPanel';
@@ -283,6 +283,8 @@ export default function SimWorldView({
   const stereoMode = useXrealStore((s) => s.stereoMode);
   const eyeSepM = useXrealStore((s) => s.eyeSepM);
   const headTrackMode = useXrealStore((s) => s.headTrackMode);
+  const xrealConnected = useXrealStore((s) => s.connected);
+  const toggleFixedView = useXrealStore((s) => s.toggleFixedView);
   const headTrackModeRef = useRef(headTrackMode);
   headTrackModeRef.current = headTrackMode;
   const [arToolbarVisible, setArToolbarVisible] = useState(!arFullscreen);
@@ -296,24 +298,22 @@ export default function SimWorldView({
     }
     let cancelled = false;
     if (initialHeadSource === 'webhid') {
-      const attemptConnect = async () => {
-        await useXrealStore.getState().connectWebHid();
+      const timers: Array<ReturnType<typeof setTimeout>> = [];
+      const tryConnectIfNeeded = async () => {
         if (cancelled) return;
-        // Retry once if the previous window's Windows HID handle took longer to close
-        if (!useXrealStore.getState().connected) {
-          setTimeout(() => {
-            if (!cancelled && !useXrealStore.getState().connected) {
-              void useXrealStore.getState().connectWebHid();
-            }
-          }, 600);
+        const st = useXrealStore.getState();
+        if (!st.connected || st.sampleHz === 0) {
+          await st.connectWebHid();
         }
       };
-      const timer = setTimeout(() => {
-        void attemptConnect();
-      }, 300);
+      // Staggered retries cover Windows/macOS HID handle release and DisplayPort
+      // USB re-enumeration after switching between 2D and 3D SBS.
+      timers.push(setTimeout(() => void tryConnectIfNeeded(), 300));
+      timers.push(setTimeout(() => void tryConnectIfNeeded(), 1500));
+      timers.push(setTimeout(() => void tryConnectIfNeeded(), 3000));
       return () => {
         cancelled = true;
-        clearTimeout(timer);
+        for (const t of timers) clearTimeout(t);
       };
     }
     if (initialHeadSource === 'opentrack') {
@@ -323,6 +323,33 @@ export default function SimWorldView({
       cancelled = true;
     };
   }, [initialStereoMode, initialHeadSource]);
+
+  // Clean AR fullscreen exit: optionally switch glasses back to 2D 1080p,
+  // release WebHID handle cleanly, and close this fullscreen window.
+  const exitArFullscreen = useCallback(async (switchTo2d = true) => {
+    const store = useXrealStore.getState();
+    if (switchTo2d && store.source === 'webhid' && store.hasMcu) {
+      await store.setGlassesDisplayMode('2d-60').catch(() => undefined);
+    } else if (switchTo2d) {
+      store.setStereoMode('off');
+    }
+    await store.disconnect().catch(() => undefined);
+    await window.electronAPI?.focusMainWindow?.().catch(() => undefined);
+    window.close();
+  }, []);
+
+  useEffect(() => {
+    if (!arFullscreen) return;
+    registerArWindowExitHandler(exitArFullscreen);
+    const onBeforeUnload = () => {
+      void useXrealStore.getState().disconnect();
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => {
+      registerArWindowExitHandler(null);
+      window.removeEventListener('beforeunload', onBeforeUnload);
+    };
+  }, [arFullscreen, exitArFullscreen]);
 
   // Keyboard shortcuts: R = recenter AR head pose, Esc = exit AR fullscreen
   useEffect(() => {
@@ -336,12 +363,12 @@ export default function SimWorldView({
           useXrealStore.getState().recenter();
         }
       } else if (ev.key === 'Escape' && arFullscreen) {
-        window.close();
+        void exitArFullscreen(true);
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [arFullscreen]);
+  }, [arFullscreen, exitArFullscreen]);
   const [showTerrain, setShowTerrain] = useState(false);
   const satellite = useCameraStore((s) => s.svtSatellite);
   const imagery = useCameraStore((s) => validImagery(s.svtImagery));
@@ -1322,11 +1349,35 @@ export default function SimWorldView({
         <SimArGlassesControl
           arFullscreen={arFullscreen}
           onEnsureFpv={() => setCameraMode('fpv')}
+          onExitFullscreen={() => void exitArFullscreen(true)}
           onOpenChange={(isOpen) => {
             setArMenuOpen(isOpen);
             if (isOpen) setArToolbarVisible(true);
           }}
         />
+        {(xrealConnected || stereoMode !== 'off') && (
+          <button
+            type="button"
+            onClick={toggleFixedView}
+            data-tip={t('sim:worldView.ar.fixedViewTip')}
+            className={`rounded-lg border border-subtle px-2.5 py-1.5 text-xs font-medium shadow-lg transition-colors ${
+              headTrackMode === 'fixed'
+                ? 'bg-amber-600 text-white'
+                : 'bg-surface-raised text-content-secondary hover:text-content'
+            }`}
+          >
+            {headTrackMode === 'fixed' ? t('sim:worldView.ar.fixedViewActive') : t('sim:worldView.ar.fixedView')}
+          </button>
+        )}
+        {arFullscreen && (
+          <button
+            type="button"
+            onClick={() => void exitArFullscreen(true)}
+            className="rounded-lg border border-rose-500/40 bg-rose-600/85 px-2.5 py-1.5 text-xs font-medium text-white shadow-lg transition-colors hover:bg-rose-500"
+          >
+            {t('sim:worldView.ar.exitFullscreen')}
+          </button>
+        )}
         <div className="flex overflow-hidden rounded-lg border border-subtle shadow-lg">
           {CAMERA_MODES.map((m) => (
             <button

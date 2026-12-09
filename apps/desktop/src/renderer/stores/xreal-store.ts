@@ -32,6 +32,27 @@ export const xrealHeadPoseRef = {
 };
 
 const STORAGE_KEY = 'ardudeck-xreal-settings';
+const REMOTE_CMD_KEY = 'ardudeck-xreal-cmd';
+
+export type XrealRemoteCommand = 'recenter' | 'exit-2d' | 'exit-only';
+
+/** Broadcast a one-shot command from the main window to the AR fullscreen window. */
+export function sendXrealRemoteCommand(cmd: XrealRemoteCommand): void {
+  try {
+    localStorage.setItem(REMOTE_CMD_KEY, JSON.stringify({ cmd, ts: Date.now() }));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+let activeArWindowExitHandler: ((switchTo2d: boolean) => Promise<void>) | null = null;
+
+/** Register the AR fullscreen window's clean exit handler (switch 2D + disconnect + close). */
+export function registerArWindowExitHandler(
+  handler: ((switchTo2d: boolean) => Promise<void>) | null,
+): void {
+  activeArWindowExitHandler = handler;
+}
 
 interface PersistedXrealSettings {
   stereoMode: SimStereoMode;
@@ -64,7 +85,9 @@ function loadPersisted(): PersistedXrealSettings {
           ? Math.max(0.06, Math.min(1.5, parsed.eyeSepM))
           : DEFAULT_SETTINGS.eyeSepM,
       headTrackMode:
-        parsed.headTrackMode === 'full-bank' || parsed.headTrackMode === 'horizon-lock'
+        parsed.headTrackMode === 'fixed' ||
+        parsed.headTrackMode === 'full-bank' ||
+        parsed.headTrackMode === 'horizon-lock'
           ? parsed.headTrackMode
           : DEFAULT_SETTINGS.headTrackMode,
       invertPitch: parsed.invertPitch === true,
@@ -90,6 +113,7 @@ export interface XrealStoreState {
   deviceName: string;
   hasImu: boolean;
   hasMcu: boolean;
+  hardwareModeId: number | null;
   sampleHz: number;
   calibrated: boolean;
   error: string | null;
@@ -114,6 +138,7 @@ export interface XrealStoreState {
   setStereoMode: (mode: SimStereoMode) => void;
   setEyeSepM: (eyeSepM: number) => void;
   setHeadTrackMode: (mode: SimHeadTrackMode) => void;
+  toggleFixedView: () => void;
   setInvertPitch: (invert: boolean) => void;
   setInvertYaw: (invert: boolean) => void;
 }
@@ -133,6 +158,7 @@ const scratchQuat: HeadQuaternion = { x: 0, y: 0, z: 0, w: 1 };
 const scratchAdjustedQuat: HeadQuaternion = { x: 0, y: 0, z: 0, w: 1 };
 let cachedInvertPitch = false;
 let cachedInvertYaw = false;
+let lastTrackingMode: 'horizon-lock' | 'full-bank' = 'horizon-lock';
 
 function clearHeadPoseRef(): void {
   xrealHeadPoseRef.x = 0;
@@ -156,6 +182,7 @@ export const useXrealStore = create<XrealStoreState>((set, get) => ({
   deviceName: '',
   hasImu: false,
   hasMcu: false,
+  hardwareModeId: null,
   sampleHz: 0,
   calibrated: false,
   error: null,
@@ -195,6 +222,13 @@ export const useXrealStore = create<XrealStoreState>((set, get) => ({
             pitchDeg: Math.round(pitch),
             rollDeg: Math.round(euler.rollDeg),
           });
+        },
+        onInterfacesChanged: ({ hasImu, hasMcu, hardwareModeId }) => {
+          set((prev) => ({
+            hasImu,
+            hasMcu,
+            hardwareModeId: hardwareModeId !== undefined ? hardwareModeId : prev.hardwareModeId,
+          }));
         },
         onDisconnected: () => {
           clearHeadPoseRef();
@@ -316,6 +350,7 @@ export const useXrealStore = create<XrealStoreState>((set, get) => ({
       deviceName: '',
       hasImu: false,
       hasMcu: false,
+      hardwareModeId: null,
       sampleHz: 0,
       calibrated: false,
       yawDeg: 0,
@@ -348,6 +383,14 @@ export const useXrealStore = create<XrealStoreState>((set, get) => ({
     }
     try {
       await webHidClient.setDisplayMode(mode);
+      const modeMap: Record<XrealDisplayMode, number> = {
+        '2d-60': 1,
+        'sbs-full-60': 3,
+        'sbs-full-72': 4,
+        'sbs-full-90': 9,
+        'sbs-half-60': 8,
+      };
+      set({ hardwareModeId: modeMap[mode], error: null });
       // Automatically align renderer stereo mode with requested glasses mode
       if (mode === '2d-60') {
         get().setStereoMode('off');
@@ -356,7 +399,6 @@ export const useXrealStore = create<XrealStoreState>((set, get) => ({
       } else {
         get().setStereoMode('sbs-full');
       }
-      set({ error: null });
     } catch (err) {
       set({ error: err instanceof Error ? err.message : String(err) });
     }
@@ -388,6 +430,9 @@ export const useXrealStore = create<XrealStoreState>((set, get) => ({
   },
 
   setHeadTrackMode: (headTrackMode: SimHeadTrackMode) => {
+    if (headTrackMode !== 'fixed') {
+      lastTrackingMode = headTrackMode;
+    }
     set({ headTrackMode });
     const s = get();
     savePersisted({
@@ -397,6 +442,11 @@ export const useXrealStore = create<XrealStoreState>((set, get) => ({
       invertPitch: s.invertPitch,
       invertYaw: s.invertYaw,
     });
+  },
+
+  toggleFixedView: () => {
+    const cur = get().headTrackMode;
+    get().setHeadTrackMode(cur === 'fixed' ? lastTrackingMode : 'fixed');
   },
 
   setInvertPitch: (invertPitch: boolean) => {
@@ -426,7 +476,7 @@ export const useXrealStore = create<XrealStoreState>((set, get) => ({
   },
 }));
 
-// Keep persisted 3D/head-tracking settings synced across main & detached AR windows
+// Keep persisted 3D/head-tracking settings & remote commands synced across windows
 if (typeof window !== 'undefined') {
   window.addEventListener('storage', (ev) => {
     if (ev.key === STORAGE_KEY) {
@@ -440,6 +490,19 @@ if (typeof window !== 'undefined') {
         invertPitch: next.invertPitch,
         invertYaw: next.invertYaw,
       });
+    } else if (ev.key === REMOTE_CMD_KEY && ev.newValue) {
+      try {
+        const parsed = JSON.parse(ev.newValue) as { cmd?: XrealRemoteCommand };
+        if (parsed.cmd === 'recenter') {
+          useXrealStore.getState().recenter();
+        } else if (parsed.cmd === 'exit-2d' && activeArWindowExitHandler) {
+          void activeArWindowExitHandler(true);
+        } else if (parsed.cmd === 'exit-only' && activeArWindowExitHandler) {
+          void activeArWindowExitHandler(false);
+        }
+      } catch {
+        // ignore malformed payload
+      }
     }
   });
 }

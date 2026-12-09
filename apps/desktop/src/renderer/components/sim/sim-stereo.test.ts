@@ -61,5 +61,22 @@ describe('sim-stereo', () => {
     expect(THREE.MathUtils.radToDeg(resFullBank.y)).toBeCloseTo(90, 2);
     expect(THREE.MathUtils.radToDeg(resFullBank.x)).toBeCloseTo(20, 2);
     expect(THREE.MathUtils.radToDeg(resFullBank.z)).toBeCloseTo(45, 2);
+
+    // Fixed mode ignores head rotation and looks straight forward with the vehicle
+    const turnedHead = new THREE.Quaternion().setFromEuler(
+      new THREE.Euler(THREE.MathUtils.degToRad(35), THREE.MathUtils.degToRad(-60), 0, 'YXZ'),
+    );
+    const outFixed = new THREE.Quaternion();
+    computeFpvHeadTrackedQuaternion(
+      vehicleQuat,
+      vehicleEuler.y,
+      turnedHead,
+      'fixed',
+      outFixed,
+    );
+    const resFixed = new THREE.Euler().setFromQuaternion(outFixed, 'YXZ');
+    expect(THREE.MathUtils.radToDeg(resFixed.y)).toBeCloseTo(90, 2);
+    expect(THREE.MathUtils.radToDeg(resFixed.x)).toBeCloseTo(20, 2);
+    expect(THREE.MathUtils.radToDeg(resFixed.z)).toBeCloseTo(45, 2);
   });
 });

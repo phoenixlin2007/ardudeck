@@ -63,6 +63,8 @@ export function computeStereoPixelRatio(
 /**
  * Compose the FPV camera target quaternion from vehicle attitude + AR head pose.
  *
+ * - `fixed`: ignores head tracking completely — rigid forward nose-cam like
+ *   standard fixed-lens FPV (still supports 3D SBS stereo rendering).
  * - `horizon-lock` (default, anti-nausea): follows vehicle heading (yaw) only,
  *   filtering out aircraft roll/pitch so the AR glasses control all head tilt.
  * - `full-bank` (cockpit realism): follows full vehicle roll/pitch/yaw, then
@@ -75,6 +77,9 @@ export function computeFpvHeadTrackedQuaternion(
   mode: SimHeadTrackMode,
   out: THREE.Quaternion,
 ): THREE.Quaternion {
+  if (mode === 'fixed') {
+    return out.copy(vehicleQuat);
+  }
   tmpHeadQuat.set(headQuat.x, headQuat.y, headQuat.z, headQuat.w).normalize();
   if (mode === 'horizon-lock') {
     tmpBaseQuat.setFromAxisAngle(UP_AXIS, vehicleYawRad);

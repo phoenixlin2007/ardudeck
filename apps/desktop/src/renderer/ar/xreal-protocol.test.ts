@@ -13,6 +13,7 @@ import {
   isXrealDevice,
   mapXrealImuToThreeFrame,
   parseImuPacket,
+  parseMcuReply,
 } from './xreal-protocol';
 
 function writeInt24LE(view: DataView, offset: number, value: number): void {
@@ -46,7 +47,7 @@ describe('xreal-protocol', () => {
     const length = view.getUint16(5, true);
     expect(length).toBe(18); // 17 + 1-byte payload
     expect(view.getUint32(7, true)).toBe(42);
-    expect(view.getUint16(19, true)).toBe(XREAL_MCU_CMD.SET_DISPLAY_MODE);
+    expect(view.getUint16(15, true)).toBe(XREAL_MCU_CMD.SET_DISPLAY_MODE);
     expect(pkt[22]).toBe(XREAL_DISPLAY_MODE_ID['sbs-full-60']);
 
     const expectedCrc = crc32(pkt, 5, 5 + length);
@@ -115,10 +116,33 @@ describe('xreal-protocol', () => {
     expect(parsed!.accelMS2[1]).toBeCloseTo(9.81, 4);
   });
 
-  it('maps XREAL IMU sensor axes (180° around Y) into Three.js camera frame so pitch-up is positive', () => {
-    // Raw XREAL sensor looking up: negative raw X gyro, positive raw Z accel tilt
-    const mapped = mapXrealImuToThreeFrame([-0.8, 0.3, 0.2], [0.1, 9.5, 2.4]);
-    expect(mapped.gyroRadS).toEqual([0.8, 0.3, -0.2]);
-    expect(mapped.accelMS2).toEqual([-0.1, 9.5, -2.4]);
+  it('maps XREAL IMU sensor axes (-x, +z, +y) into Three.js camera frame with gravity on +Y', () => {
+    // Live XREAL Air 2 Pro upright reading: gravity on raw +Z (~9.81 m/s^2)
+    const mapped = mapXrealImuToThreeFrame([-0.8, 0.2, 0.3], [0.1, -0.4, 9.81]);
+    expect(mapped.gyroRadS).toEqual([0.8, 0.3, 0.2]);
+    expect(mapped.accelMS2).toEqual([-0.1, 9.81, -0.4]);
+  });
+
+  it('validates genuine CRC-32 MCU replies and rejects fake 0xfd Aux counter packets', () => {
+    // Real XREAL Air 2 Pro GET_DISPLAY_MODE (0x0007) reply captured live: status=0, mode=3
+    const realReply = new Uint8Array(64);
+    realReply.set([
+      0xfd, 0x2d, 0xdd, 0xe6, 0x1f, 0x16, 0x00, 0x0a, 0x00, 0x00, 0x00,
+      0x05, 0xa9, 0x9b, 0x79, 0x07, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+      0x00, 0x03,
+    ]);
+    const parsed = parseMcuReply(realReply);
+    expect(parsed).not.toBeNull();
+    expect(parsed!.cmdId).toBe(XREAL_MCU_CMD.GET_DISPLAY_MODE);
+    expect(parsed!.status).toBe(0);
+    expect(parsed!.payload[1]).toBe(3);
+
+    // Fake 0xfd packet from Air 2 Pro Aux counter interface (length=0, bad CRC)
+    const fakeAux = new Uint8Array(64);
+    fakeAux.set([
+      0xfd, 0xa6, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x08, 0x24, 0xfb,
+      0x28, 0xdb, 0x01, 0x00, 0x00, 0x78, 0x51, 0xfe,
+    ]);
+    expect(parseMcuReply(fakeAux)).toBeNull();
   });
 });
