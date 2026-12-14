@@ -43,6 +43,7 @@ export function getXrealModelName(productId: number): string {
 
 export type XrealDisplayMode =
   | '2d-60'
+  | '2d-120'
   | 'sbs-full-60'
   | 'sbs-full-72'
   | 'sbs-full-90'
@@ -51,6 +52,7 @@ export type XrealDisplayMode =
 /** Display mode IDs accepted by XREAL MCU command 0x0008. */
 export const XREAL_DISPLAY_MODE_ID: Record<XrealDisplayMode, number> = {
   '2d-60': 1,
+  '2d-120': 11,
   'sbs-full-60': 3,
   'sbs-full-72': 4,
   'sbs-full-90': 9,

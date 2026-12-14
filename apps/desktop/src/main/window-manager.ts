@@ -419,7 +419,35 @@ export function openArDisplayWindow(req: OpenArDisplayRequest = {}): OpenArDispl
   };
   detached.set(id, reg);
 
+  const syncArBounds = () => {
+    if (win.isDestroyed()) return;
+    const all = listDisplays();
+    const matched =
+      all.find((d) => d.id === target.id) ??
+      all.find((d) => !d.isPrimary) ??
+      all[0];
+    if (!matched) return;
+    win.setBounds(matched.bounds);
+    if (process.platform === 'darwin') {
+      win.setSimpleFullScreen(true);
+    } else if (!win.isFullScreen()) {
+      win.setFullScreen(true);
+    }
+  };
+
+  const onDisplayMetricsChanged = (_event: Electron.Event, display: Electron.Display) => {
+    if (win.isDestroyed()) return;
+    const primary = screen.getPrimaryDisplay();
+    if (display.id === target.id || display.id !== primary.id) {
+      syncArBounds();
+    }
+  };
+  screen.on('display-metrics-changed', onDisplayMetricsChanged);
+  screen.on('display-added', syncArBounds);
+
   win.on('closed', () => {
+    screen.removeListener('display-metrics-changed', onDisplayMetricsChanged);
+    screen.removeListener('display-added', syncArBounds);
     if (detached.get(id)?.win === win) {
       detached.delete(id);
       if (isWindowSendable(mainWindow)) {

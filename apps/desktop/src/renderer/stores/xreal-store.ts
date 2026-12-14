@@ -34,7 +34,7 @@ export const xrealHeadPoseRef = {
 const STORAGE_KEY = 'ardudeck-xreal-settings';
 const REMOTE_CMD_KEY = 'ardudeck-xreal-cmd';
 
-export type XrealRemoteCommand = 'recenter' | 'exit-2d' | 'exit-only';
+export type XrealRemoteCommand = 'recenter' | 'exit-2d' | 'exit-only' | 'floating-on' | 'floating-off';
 
 /** Broadcast a one-shot command from the main window to the AR fullscreen window. */
 export function sendXrealRemoteCommand(cmd: XrealRemoteCommand): void {
@@ -58,6 +58,7 @@ interface PersistedXrealSettings {
   stereoMode: SimStereoMode;
   eyeSepM: number;
   headTrackMode: SimHeadTrackMode;
+  floatingScreen: boolean;
   invertPitch: boolean;
   invertYaw: boolean;
 }
@@ -66,6 +67,7 @@ const DEFAULT_SETTINGS: PersistedXrealSettings = {
   stereoMode: 'off',
   eyeSepM: 0.25,
   headTrackMode: 'horizon-lock',
+  floatingScreen: false,
   invertPitch: false,
   invertYaw: false,
 };
@@ -90,6 +92,7 @@ function loadPersisted(): PersistedXrealSettings {
         parsed.headTrackMode === 'horizon-lock'
           ? parsed.headTrackMode
           : DEFAULT_SETTINGS.headTrackMode,
+      floatingScreen: parsed.floatingScreen === true,
       invertPitch: parsed.invertPitch === true,
       invertYaw: parsed.invertYaw === true,
     };
@@ -127,6 +130,7 @@ export interface XrealStoreState {
   stereoMode: SimStereoMode;
   eyeSepM: number;
   headTrackMode: SimHeadTrackMode;
+  floatingScreen: boolean;
   invertPitch: boolean;
   invertYaw: boolean;
 
@@ -138,6 +142,7 @@ export interface XrealStoreState {
   setStereoMode: (mode: SimStereoMode) => void;
   setEyeSepM: (eyeSepM: number) => void;
   setHeadTrackMode: (mode: SimHeadTrackMode) => void;
+  setFloatingScreen: (enabled: boolean) => Promise<void>;
   toggleFixedView: () => void;
   setInvertPitch: (invert: boolean) => void;
   setInvertYaw: (invert: boolean) => void;
@@ -193,6 +198,7 @@ export const useXrealStore = create<XrealStoreState>((set, get) => ({
   stereoMode: initial.stereoMode,
   eyeSepM: initial.eyeSepM,
   headTrackMode: initial.headTrackMode,
+  floatingScreen: initial.floatingScreen,
   invertPitch: initial.invertPitch,
   invertYaw: initial.invertYaw,
 
@@ -385,6 +391,7 @@ export const useXrealStore = create<XrealStoreState>((set, get) => ({
       await webHidClient.setDisplayMode(mode);
       const modeMap: Record<XrealDisplayMode, number> = {
         '2d-60': 1,
+        '2d-120': 11,
         'sbs-full-60': 3,
         'sbs-full-72': 4,
         'sbs-full-90': 9,
@@ -392,7 +399,7 @@ export const useXrealStore = create<XrealStoreState>((set, get) => ({
       };
       set({ hardwareModeId: modeMap[mode], error: null });
       // Automatically align renderer stereo mode with requested glasses mode
-      if (mode === '2d-60') {
+      if (mode === '2d-60' || mode === '2d-120') {
         get().setStereoMode('off');
       } else if (mode === 'sbs-half-60') {
         get().setStereoMode('sbs-half');
@@ -411,6 +418,7 @@ export const useXrealStore = create<XrealStoreState>((set, get) => ({
       stereoMode,
       eyeSepM: s.eyeSepM,
       headTrackMode: s.headTrackMode,
+      floatingScreen: s.floatingScreen,
       invertPitch: s.invertPitch,
       invertYaw: s.invertYaw,
     });
@@ -424,6 +432,7 @@ export const useXrealStore = create<XrealStoreState>((set, get) => ({
       stereoMode: s.stereoMode,
       eyeSepM,
       headTrackMode: s.headTrackMode,
+      floatingScreen: s.floatingScreen,
       invertPitch: s.invertPitch,
       invertYaw: s.invertYaw,
     });
@@ -439,9 +448,40 @@ export const useXrealStore = create<XrealStoreState>((set, get) => ({
       stereoMode: s.stereoMode,
       eyeSepM: s.eyeSepM,
       headTrackMode,
+      floatingScreen: s.floatingScreen,
       invertPitch: s.invertPitch,
       invertYaw: s.invertYaw,
     });
+  },
+
+  setFloatingScreen: async (floatingScreen: boolean) => {
+    const prev = get();
+    const nextStereo: SimStereoMode = floatingScreen ? 'off' : prev.stereoMode;
+    set({ floatingScreen, stereoMode: nextStereo });
+    savePersisted({
+      stereoMode: nextStereo,
+      eyeSepM: prev.eyeSepM,
+      headTrackMode: prev.headTrackMode,
+      floatingScreen,
+      invertPitch: prev.invertPitch,
+      invertYaw: prev.invertYaw,
+    });
+    if (floatingScreen) {
+      let switchedHw = false;
+      if (webHidClient && prev.source === 'webhid' && prev.hasMcu && prev.hardwareModeId !== 11) {
+        await get().setGlassesDisplayMode('2d-120').catch(() => undefined);
+        switchedHw = true;
+      }
+      get().recenter();
+      if (switchedHw) {
+        // Re-anchor once more after DisplayPort 3D -> 2D 120Hz transition settles
+        setTimeout(() => {
+          if (get().floatingScreen && get().connected) {
+            get().recenter();
+          }
+        }, 1600);
+      }
+    }
   },
 
   toggleFixedView: () => {
@@ -457,6 +497,7 @@ export const useXrealStore = create<XrealStoreState>((set, get) => ({
       stereoMode: s.stereoMode,
       eyeSepM: s.eyeSepM,
       headTrackMode: s.headTrackMode,
+      floatingScreen: s.floatingScreen,
       invertPitch,
       invertYaw: s.invertYaw,
     });
@@ -470,6 +511,7 @@ export const useXrealStore = create<XrealStoreState>((set, get) => ({
       stereoMode: s.stereoMode,
       eyeSepM: s.eyeSepM,
       headTrackMode: s.headTrackMode,
+      floatingScreen: s.floatingScreen,
       invertPitch: s.invertPitch,
       invertYaw,
     });
@@ -487,6 +529,7 @@ if (typeof window !== 'undefined') {
         stereoMode: next.stereoMode,
         eyeSepM: next.eyeSepM,
         headTrackMode: next.headTrackMode,
+        floatingScreen: next.floatingScreen,
         invertPitch: next.invertPitch,
         invertYaw: next.invertYaw,
       });
@@ -495,6 +538,10 @@ if (typeof window !== 'undefined') {
         const parsed = JSON.parse(ev.newValue) as { cmd?: XrealRemoteCommand };
         if (parsed.cmd === 'recenter') {
           useXrealStore.getState().recenter();
+        } else if (parsed.cmd === 'floating-on') {
+          void useXrealStore.getState().setFloatingScreen(true);
+        } else if (parsed.cmd === 'floating-off') {
+          void useXrealStore.getState().setFloatingScreen(false);
         } else if (parsed.cmd === 'exit-2d' && activeArWindowExitHandler) {
           void activeArWindowExitHandler(true);
         } else if (parsed.cmd === 'exit-only' && activeArWindowExitHandler) {

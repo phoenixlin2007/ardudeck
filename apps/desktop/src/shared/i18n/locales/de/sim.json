@@ -143,6 +143,8 @@
   "worldView": {
     "acquiringState": "Fahrzeugzustand wird ermittelt…",
     "ar": {
+      "anchorForward": "Hier verankern",
+      "anchorForwardTip": "Schwebenden Bildschirm direkt vor der aktuellen Brillenausrichtung neu verankern",
       "bannerActive": "AR-Brille Vollbild aktiv",
       "button": "AR",
       "buttonTip": "XREAL Air 2 Pro AR-Brille: 3DoF-Headtracking & 3840×1080 3D-SBS-Ausgabe",
@@ -156,6 +158,9 @@
       "fixedView": "Feste Sicht",
       "fixedViewActive": "Feste Sicht (Ein)",
       "fixedViewTip": "AR-Headtracking ignorieren und wie eine feste FPV-Kamera nach vorn blicken",
+      "floatingScreen": "Schwebebildschirm",
+      "floatingScreenActive": "Schwebend 120Hz",
+      "floatingScreenTip": "IMU von FPV entkoppeln, auf 2D 120Hz umschalten und Bildschirm im Raum verankern",
       "fullBank": "Volle Neigung",
       "glassesMode": "Brillen-Anzeigemodus",
       "hardwareSwitchHint": "Tipp: Helligkeit «+» an der Brille 2 s halten, um 2D / 3840×1080 3D SBS direkt umzuschalten.",

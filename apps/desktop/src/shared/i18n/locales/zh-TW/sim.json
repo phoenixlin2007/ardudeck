@@ -143,6 +143,8 @@
   "worldView": {
     "acquiringState": "正在取得載具狀態…",
     "ar": {
+      "anchorForward": "固定視角 (定錨前方)",
+      "anchorForwardTip": "將懸浮螢幕的位置調整為目前眼鏡姿態的正前方",
       "bannerActive": "AR 眼鏡全螢幕投放中",
       "button": "AR 眼鏡",
       "buttonTip": "XREAL Air 2 Pro AR 眼鏡：3DoF 頭部追蹤與 3840×1080 左右 3D 立體輸出",
@@ -156,6 +158,9 @@
       "fixedView": "固定視角",
       "fixedViewActive": "固定視角中",
       "fixedViewTip": "不採用 AR 眼鏡姿態，像原本固定鏡頭 FPV 一樣直視機頭前方",
+      "floatingScreen": "懸浮螢幕",
+      "floatingScreenActive": "懸浮螢幕 120Hz",
+      "floatingScreenTip": "關閉 IMU 與 FPV 影像聯動、自動切回 2D 120Hz，將畫面固定為空間中的懸浮螢幕",
       "fullBank": "全姿態座艙",
       "glassesMode": "眼鏡硬體顯示模式",
       "hardwareSwitchHint": "提示：也可長按眼鏡亮度「+」鍵 2 秒直接切換 2D / 3840×1080 3D SBS。",

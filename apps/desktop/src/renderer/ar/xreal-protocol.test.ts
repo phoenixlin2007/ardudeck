@@ -52,6 +52,11 @@ describe('xreal-protocol', () => {
 
     const expectedCrc = crc32(pkt, 5, 5 + length);
     expect(view.getUint32(1, true)).toBe(expectedCrc);
+
+    const pkt120 = buildSetDisplayModeCommand('2d-120', 43);
+    expect(pkt120[22]).toBe(11);
+    const view120 = new DataView(pkt120.buffer);
+    expect(view120.getUint32(1, true)).toBe(crc32(pkt120, 5, 5 + 18));
   });
 
   it('builds 64-byte IMU stream enable packet (0x19)', () => {

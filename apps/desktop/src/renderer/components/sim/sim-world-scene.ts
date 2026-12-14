@@ -172,6 +172,8 @@ export interface SimWorldScene {
     quat: { x: number; y: number; z: number; w: number } | null,
     mode: SimHeadTrackMode,
   ) => void;
+  /** Toggle 3DoF spatial floating screen (decouples IMU from FPV and pins a 16:9 virtual screen in space). */
+  setFloatingScreen: (enabled: boolean) => void;
   /**
    * Show real synthetic-vision terrain in place of the flat ground, or clear it
    * (pass null). `yOffset` shifts the (MSL-referenced) mesh so the home surface
@@ -1357,10 +1359,10 @@ export function createSimWorldScene(canvas: HTMLCanvasElement): SimWorldScene {
       camera.position.copy(p).addScaledVector(tmpForward, -18).add(tmp.set(0, 7, 0));
       camera.lookAt(p.x, p.y + 2, p.z);
     } else {
-      // FPV: nose-cam. When AR head tracking is active, compose vehicle attitude
-      // (yaw-only in horizon-lock, full attitude in full-bank) with relative head
-      // quaternion and use high-frequency slerp to keep AR latency minimal.
-      if (headPoseActive && headTrackMode !== 'fixed') {
+      // FPV: nose-cam. When AR head tracking is active (and not in Floating Screen
+      // mode where the IMU anchors the virtual screen in space instead), compose
+      // vehicle attitude with relative head quaternion.
+      if (!floatingScreen && headPoseActive && headTrackMode !== 'fixed') {
         computeFpvHeadTrackedQuaternion(
           v.group.quaternion,
           v.group.rotation.y,
@@ -1386,8 +1388,82 @@ export function createSimWorldScene(canvas: HTMLCanvasElement): SimWorldScene {
   let google3dActive = false;
   let headPoseActive = false;
   let headTrackMode: SimHeadTrackMode = 'horizon-lock';
+  let floatingScreen = false;
   const headPoseQuat = { x: 0, y: 0, z: 0, w: 1 };
   const tmpTargetQuat = new THREE.Quaternion();
+
+  // 3DoF Spatial Floating Screen resources (lazily allocated on first use):
+  // Pass 1 renders the fixed FPV scene into `floatingTarget`;
+  // Pass 2 renders a 16:9 virtual screen anchored in pure-black (optically
+  // transparent on XREAL Birdbath OLED) 3D space, viewed by `floatingCamera`
+  // driven 1:1 by the glasses' IMU.
+  let floatingTarget: THREE.WebGLRenderTarget | null = null;
+  let floatingScene: THREE.Scene | null = null;
+  let floatingCamera: THREE.PerspectiveCamera | null = null;
+  let floatingScreenGeom: THREE.PlaneGeometry | null = null;
+  let floatingScreenMat: THREE.MeshBasicMaterial | null = null;
+  let floatingBorderGeom: THREE.EdgesGeometry | null = null;
+  let floatingBorderMat: THREE.LineBasicMaterial | null = null;
+
+  function ensureFloatingResources(): void {
+    const dpr = renderer.getPixelRatio();
+    const targetW = Math.max(320, Math.min(1920, Math.round(simViewportWidth * dpr)));
+    const targetH = Math.max(180, Math.min(1080, Math.round(simViewportHeight * dpr)));
+
+    if (!floatingTarget) {
+      floatingTarget = new THREE.WebGLRenderTarget(targetW, targetH, {
+        minFilter: THREE.LinearFilter,
+        magFilter: THREE.LinearFilter,
+        format: THREE.RGBAFormat,
+        depthBuffer: true,
+        stencilBuffer: false,
+      });
+      floatingTarget.texture.colorSpace = THREE.SRGBColorSpace;
+    } else if (floatingTarget.width !== targetW || floatingTarget.height !== targetH) {
+      floatingTarget.setSize(targetW, targetH);
+    }
+
+    if (!floatingScene) {
+      floatingScene = new THREE.Scene();
+      floatingScene.background = new THREE.Color(0x000000);
+
+      // 26 deg vFOV matches XREAL Air 2 Pro's real ~46 deg diagonal optical FOV
+      // so 1 deg of physical head rotation = 1 deg of virtual screen motion.
+      floatingCamera = new THREE.PerspectiveCamera(
+        26,
+        simViewportWidth / Math.max(1, simViewportHeight),
+        0.1,
+        20,
+      );
+
+      floatingScreenGeom = new THREE.PlaneGeometry(1.6, 0.9);
+      floatingScreenMat = new THREE.MeshBasicMaterial({
+        map: floatingTarget.texture,
+        toneMapped: false,
+      });
+      const screenMesh = new THREE.Mesh(floatingScreenGeom, floatingScreenMat);
+      screenMesh.position.set(0, 0, -2.4);
+      floatingScene.add(screenMesh);
+
+      floatingBorderGeom = new THREE.EdgesGeometry(floatingScreenGeom);
+      floatingBorderMat = new THREE.LineBasicMaterial({
+        color: 0x38bdf8,
+        transparent: true,
+        opacity: 0.45,
+      });
+      const borderLines = new THREE.LineSegments(floatingBorderGeom, floatingBorderMat);
+      borderLines.position.set(0, 0, -2.399);
+      floatingScene.add(borderLines);
+    }
+
+    if (floatingCamera) {
+      const nextAspect = simViewportWidth / Math.max(1, simViewportHeight);
+      if (Math.abs(floatingCamera.aspect - nextAspect) > 1e-4) {
+        floatingCamera.aspect = nextAspect;
+        floatingCamera.updateProjectionMatrix();
+      }
+    }
+  }
 
   function syncStereoProjection(): void {
     const dpr = computeStereoPixelRatio(
@@ -1625,7 +1701,31 @@ export function createSimWorldScene(canvas: HTMLCanvasElement): SimWorldScene {
         v.labelSprite.scale.set(s, s * 0.5, 1);
         v.labelSprite.position.y = v.labelBaseY + v.labelIndex * s * 0.28;
       }
-      if (stereoMode === 'off') {
+      if (floatingScreen) {
+        ensureFloatingResources();
+        if (floatingTarget && floatingScene && floatingCamera) {
+          // Pass 1: render fixed FPV/sim scene into 16:9 offscreen texture
+          const prevAspect = camera.aspect;
+          const screenAspect = 16 / 9;
+          if (Math.abs(prevAspect - screenAspect) > 1e-4) {
+            camera.aspect = screenAspect;
+            camera.updateProjectionMatrix();
+          }
+          renderer.setRenderTarget(floatingTarget);
+          renderer.render(scene, camera);
+          renderer.setRenderTarget(null);
+
+          // Pass 2: render 3DoF spatial floating screen onto pure-black background
+          if (headPoseActive) {
+            floatingCamera.quaternion
+              .set(headPoseQuat.x, headPoseQuat.y, headPoseQuat.z, headPoseQuat.w)
+              .normalize();
+          } else {
+            floatingCamera.quaternion.identity();
+          }
+          renderer.render(floatingScene, floatingCamera);
+        }
+      } else if (stereoMode === 'off') {
         renderer.render(scene, camera);
       } else {
         const w = simViewportWidth;
@@ -1675,6 +1775,14 @@ export function createSimWorldScene(canvas: HTMLCanvasElement): SimWorldScene {
         headPoseQuat.w = quat.w;
       } else {
         headPoseActive = false;
+      }
+    },
+
+    setFloatingScreen(enabled: boolean) {
+      if (floatingScreen === enabled) return;
+      floatingScreen = enabled;
+      if (!enabled) {
+        syncStereoProjection();
       }
     },
 
@@ -1775,6 +1883,11 @@ export function createSimWorldScene(canvas: HTMLCanvasElement): SimWorldScene {
       ringGroup.traverse((o) => {
         if (o instanceof THREE.Line) o.geometry.dispose();
       });
+      floatingTarget?.dispose();
+      floatingScreenGeom?.dispose();
+      floatingScreenMat?.dispose();
+      floatingBorderGeom?.dispose();
+      floatingBorderMat?.dispose();
       renderer.dispose();
     },
   };

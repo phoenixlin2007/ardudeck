@@ -437,10 +437,11 @@ export function SimArGlassesControl({
               <div className="mb-1 text-[10px] font-semibold uppercase tracking-wide text-content-tertiary">
                 {t('sim:worldView.ar.glassesMode')}
               </div>
-              <div className="flex gap-1">
+              <div className="grid grid-cols-2 gap-1">
                 {(
                   [
-                    { mode: '2d-60', label: '2D 1080p' }, // i18n-exempt
+                    { mode: '2d-60', label: '2D 60Hz' }, // i18n-exempt
+                    { mode: '2d-120', label: '2D 120Hz' }, // i18n-exempt
                     { mode: 'sbs-full-60', label: '3D 60Hz' }, // i18n-exempt
                     { mode: 'sbs-full-72', label: '3D 72Hz' }, // i18n-exempt
                   ] as Array<{ mode: XrealDisplayMode; label: string }>

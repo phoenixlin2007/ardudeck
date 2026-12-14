@@ -283,8 +283,10 @@ export default function SimWorldView({
   const stereoMode = useXrealStore((s) => s.stereoMode);
   const eyeSepM = useXrealStore((s) => s.eyeSepM);
   const headTrackMode = useXrealStore((s) => s.headTrackMode);
+  const floatingScreen = useXrealStore((s) => s.floatingScreen);
   const xrealConnected = useXrealStore((s) => s.connected);
   const toggleFixedView = useXrealStore((s) => s.toggleFixedView);
+  const recenterXreal = useXrealStore((s) => s.recenter);
   const headTrackModeRef = useRef(headTrackMode);
   headTrackModeRef.current = headTrackMode;
   const [arToolbarVisible, setArToolbarVisible] = useState(!arFullscreen);
@@ -328,6 +330,9 @@ export default function SimWorldView({
   // release WebHID handle cleanly, and close this fullscreen window.
   const exitArFullscreen = useCallback(async (switchTo2d = true) => {
     const store = useXrealStore.getState();
+    if (store.floatingScreen) {
+      await store.setFloatingScreen(false).catch(() => undefined);
+    }
     if (switchTo2d && store.source === 'webhid' && store.hasMcu) {
       await store.setGlassesDisplayMode('2d-60').catch(() => undefined);
     } else if (switchTo2d) {
@@ -879,11 +884,12 @@ export default function SimWorldView({
     sceneRef.current?.setCameraMode(cameraMode);
   }, [cameraMode]);
 
-  // Push stereo 3D mode & inter-eye depth to the scene.
+  // Push stereo 3D mode, inter-eye depth & 3DoF floating screen mode to the scene.
   useEffect(() => {
     sceneRef.current?.setStereoMode(stereoMode);
     sceneRef.current?.setStereoEyeSep(eyeSepM);
-  }, [stereoMode, eyeSepM]);
+    sceneRef.current?.setFloatingScreen(floatingScreen);
+  }, [stereoMode, eyeSepM, floatingScreen]);
 
   useEffect(() => {
     spansRef.current = cameraMode === 'topdown' ? WIDE_RING_SPANS_M : SIM_DRAPE[quality].spans;
@@ -1204,8 +1210,9 @@ export default function SimWorldView({
       />
 
       {/* FPV HUD overlay — renders once in 2D, or duplicated cleanly into left &
-          right half-screens in SBS 3D stereo mode so both eyes see an aligned HUD. */}
-      {showHud && hud && (cameraMode === 'fpv' || cameraMode === 'chase') && (
+          right half-screens in SBS 3D stereo mode. Hidden in Floating Screen mode
+          so full-viewport DOM HUD does not detach from the anchored virtual screen. */}
+      {showHud && hud && !floatingScreen && (cameraMode === 'fpv' || cameraMode === 'chase') && (
         stereoMode === 'off' ? (
           <SimFighterHud hud={hud} />
         ) : (
@@ -1355,18 +1362,24 @@ export default function SimWorldView({
             if (isOpen) setArToolbarVisible(true);
           }}
         />
-        {(xrealConnected || stereoMode !== 'off') && (
+        {(xrealConnected || stereoMode !== 'off' || floatingScreen) && (
           <button
             type="button"
-            onClick={toggleFixedView}
-            data-tip={t('sim:worldView.ar.fixedViewTip')}
+            onClick={() => (floatingScreen ? recenterXreal() : toggleFixedView())}
+            data-tip={floatingScreen ? t('sim:worldView.ar.anchorForwardTip') : t('sim:worldView.ar.fixedViewTip')}
             className={`rounded-lg border border-subtle px-2.5 py-1.5 text-xs font-medium shadow-lg transition-colors ${
-              headTrackMode === 'fixed'
-                ? 'bg-amber-600 text-white'
-                : 'bg-surface-raised text-content-secondary hover:text-content'
+              floatingScreen
+                ? 'bg-sky-600 text-white'
+                : headTrackMode === 'fixed'
+                  ? 'bg-amber-600 text-white'
+                  : 'bg-surface-raised text-content-secondary hover:text-content'
             }`}
           >
-            {headTrackMode === 'fixed' ? t('sim:worldView.ar.fixedViewActive') : t('sim:worldView.ar.fixedView')}
+            {floatingScreen
+              ? t('sim:worldView.ar.anchorForward')
+              : headTrackMode === 'fixed'
+                ? t('sim:worldView.ar.fixedViewActive')
+                : t('sim:worldView.ar.fixedView')}
           </button>
         )}
         {arFullscreen && (

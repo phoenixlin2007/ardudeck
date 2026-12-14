@@ -17,12 +17,27 @@ export function ArProjectionBanner() {
   const { t } = useTranslation();
   const simWin = useWorkspaceStore((s) => s.windows['sim-world']);
   const headTrackMode = useXrealStore((s) => s.headTrackMode);
+  const floatingScreen = useXrealStore((s) => s.floatingScreen);
   const toggleFixedView = useXrealStore((s) => s.toggleFixedView);
   const [closing, setClosing] = useState(false);
 
   const isArActive = simWin?.props?.arFullscreen === true;
   const isFixed = headTrackMode === 'fixed';
   if (!isArActive) return null;
+
+  const toggleFloatingScreen = () => {
+    sendXrealRemoteCommand(floatingScreen ? 'floating-off' : 'floating-on');
+  };
+
+  const handleFixedViewClick = () => {
+    if (floatingScreen) {
+      // In Floating Screen mode, re-anchor the virtual screen directly in front
+      // of the current glasses orientation.
+      sendXrealRemoteCommand('recenter');
+    } else {
+      toggleFixedView();
+    }
+  };
 
   const closeArWindow = async (reopenWindowed: boolean) => {
     setClosing(true);
@@ -56,18 +71,37 @@ export function ArProjectionBanner() {
       </span>
       <button
         type="button"
-        onClick={toggleFixedView}
+        onClick={toggleFloatingScreen}
+        data-tip={t('sim:worldView.ar.floatingScreenTip')}
         className={`rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-colors ${
-          isFixed
-            ? 'border-amber-400/50 bg-amber-500/30 text-amber-100 hover:bg-amber-500/40'
+          floatingScreen
+            ? 'border-cyan-400/60 bg-cyan-500/30 text-cyan-100 hover:bg-cyan-500/40'
             : 'border-white/15 bg-white/10 text-white hover:bg-white/20'
         }`}
       >
-        {isFixed ? t('sim:worldView.ar.fixedViewActive') : t('sim:worldView.ar.fixedView')}
+        {floatingScreen ? t('sim:worldView.ar.floatingScreenActive') : t('sim:worldView.ar.floatingScreen')}
       </button>
       <button
         type="button"
-        disabled={isFixed}
+        onClick={handleFixedViewClick}
+        data-tip={floatingScreen ? t('sim:worldView.ar.anchorForwardTip') : t('sim:worldView.ar.fixedViewTip')}
+        className={`rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-colors ${
+          floatingScreen
+            ? 'border-sky-400/50 bg-sky-500/25 text-sky-100 hover:bg-sky-500/35'
+            : isFixed
+              ? 'border-amber-400/50 bg-amber-500/30 text-amber-100 hover:bg-amber-500/40'
+              : 'border-white/15 bg-white/10 text-white hover:bg-white/20'
+        }`}
+      >
+        {floatingScreen
+          ? t('sim:worldView.ar.anchorForward')
+          : isFixed
+            ? t('sim:worldView.ar.fixedViewActive')
+            : t('sim:worldView.ar.fixedView')}
+      </button>
+      <button
+        type="button"
+        disabled={isFixed && !floatingScreen}
         onClick={() => sendXrealRemoteCommand('recenter')}
         className="rounded-full border border-white/15 bg-white/10 px-2.5 py-0.5 text-[11px] font-medium text-white transition-colors hover:bg-white/20 disabled:opacity-40"
       >

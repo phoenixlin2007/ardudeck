@@ -143,6 +143,8 @@
   "worldView": {
     "acquiringState": "Acquiring vehicle state…",
     "ar": {
+      "anchorForward": "Anchor Here",
+      "anchorForwardTip": "Re-anchor the floating screen directly in front of your current glasses orientation",
       "bannerActive": "AR Glasses Fullscreen Active",
       "button": "AR",
       "buttonTip": "XREAL Air 2 Pro AR glasses: 3DoF head tracking & 3840×1080 3D SBS stereo output",
@@ -156,6 +158,9 @@
       "fixedView": "Fixed FPV",
       "fixedViewActive": "Fixed FPV (On)",
       "fixedViewTip": "Ignore AR glasses head tracking and lock forward like a fixed-lens FPV camera",
+      "floatingScreen": "Floating Screen",
+      "floatingScreenActive": "Floating 120Hz",
+      "floatingScreenTip": "Decouple IMU from FPV, switch glasses to 2D 120Hz, and pin a virtual screen in 3D space",
       "fullBank": "Full Bank",
       "glassesMode": "Glasses Display Mode",
       "hardwareSwitchHint": "Tip: Hold the glasses Brightness + button for 2s to toggle 2D / 3840×1080 3D SBS directly.",
