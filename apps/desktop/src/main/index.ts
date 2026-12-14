@@ -434,36 +434,48 @@ app.whenReady().then(() => {
   const mainWindow = createWindow(splash);
   mainWindowRef = mainWindow;
 
-  // Allow WebHID access to XREAL AR glasses (VID 0x3318) without native drivers.
-  // XREAL exposes multiple HID interfaces (IMU + MCU). Track selected IDs per
-  // frame so consecutive requestDevice() calls enumerate every interface.
+  // Allow WebHID access to XREAL AR glasses (VID 0x3318) and Steam virtual
+  // Xbox 360 gamepad (VID 0x045e, PID 0x028e) on macOS where Chromium's
+  // Gamepad API does not enumerate Steam's virtual DriverKit gamepad.
   const XREAL_VENDOR_ID = 0x3318;
-  const selectedXrealIdsByFrame = new Map<string, Set<string>>();
+  const XBOX360_VENDOR_ID = 0x045e;
+  const XBOX360_GAMEPAD_PID = 0x028e;
+  const selectedHidIdsByFrame = new Map<string, Set<string>>();
   session.defaultSession.setDevicePermissionHandler((details) => {
-    if (details.deviceType === 'hid' && details.device?.vendorId === XREAL_VENDOR_ID) {
+    if (details.deviceType !== 'hid' || !details.device) return false;
+    if (details.device.vendorId === XREAL_VENDOR_ID) return true;
+    if (
+      details.device.vendorId === XBOX360_VENDOR_ID &&
+      details.device.productId === XBOX360_GAMEPAD_PID
+    ) {
       return true;
     }
     return false;
   });
   session.defaultSession.on('select-hid-device', (event, details, callback) => {
     event.preventDefault();
-    const allXreal = details.deviceList.filter((d) => d.vendorId === XREAL_VENDOR_ID);
-    // Prefer non-Consumer-Control interfaces (e.g. usagePage 0x0041 64B IMU + MCU)
-    const xrealList = allXreal.filter((d) => {
+    const allAllowed = details.deviceList.filter(
+      (d) =>
+        d.vendorId === XREAL_VENDOR_ID ||
+        (d.vendorId === XBOX360_VENDOR_ID && d.productId === XBOX360_GAMEPAD_PID),
+    );
+    // Prefer non-Consumer-Control interfaces for XREAL (e.g. usagePage 0x0041 64B IMU + MCU)
+    const filteredList = allAllowed.filter((d) => {
+      if (d.vendorId !== XREAL_VENDOR_ID) return true;
       const cols = (d as unknown as { collections?: Array<{ usagePage?: number }> }).collections;
       if (!cols || cols.length === 0) return true;
       return !cols.every((c) => c.usagePage === 0x000c);
     });
-    const candidates = xrealList.length > 0 ? xrealList : allXreal;
+    const candidates = filteredList.length > 0 ? filteredList : allAllowed;
     if (candidates.length === 0) {
       callback('');
       return;
     }
     const frameKey = details.frame ? `${details.frame.processId}:${details.frame.routingId}` : 'default';
-    let seen = selectedXrealIdsByFrame.get(frameKey);
+    let seen = selectedHidIdsByFrame.get(frameKey);
     if (!seen) {
       seen = new Set<string>();
-      selectedXrealIdsByFrame.set(frameKey, seen);
+      selectedHidIdsByFrame.set(frameKey, seen);
     }
     let next = candidates.find((d) => !seen.has(d.deviceId));
     if (!next) {

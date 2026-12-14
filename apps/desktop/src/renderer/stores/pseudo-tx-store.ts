@@ -39,6 +39,7 @@ import {
   type RcFunctionMap,
 } from '../utils/pseudo-tx';
 import { packOverrideChannels, packStickChannels } from '../utils/rc-vehicle-override';
+import { webHidGamepad } from '../utils/webhid-gamepad';
 import {
   claimRcOverride,
   releaseRcOverride,
@@ -172,16 +173,22 @@ function api(): Window['electronAPI'] | undefined {
 function readGamepad(
   index: number | null,
 ): { dev: RawDevice; id: string; index: number; mapping: string } | null {
-  if (typeof navigator === 'undefined' || !navigator.getGamepads) return null;
-  const pads = Array.from(navigator.getGamepads()).filter((p): p is Gamepad => p != null);
-  if (pads.length === 0) return null;
-  const pad = (index != null && pads.find((p) => p.index === index)) || pads[0]!;
-  return {
-    dev: { axes: Array.from(pad.axes), buttons: pad.buttons.map((b) => b.pressed) },
-    id: pad.id,
-    index: pad.index,
-    mapping: pad.mapping ?? '',
-  };
+  if (typeof navigator === 'undefined') return null;
+  if (navigator.getGamepads) {
+    const pads = Array.from(navigator.getGamepads()).filter((p): p is Gamepad => p != null);
+    if (pads.length > 0) {
+      const pad = (index != null && pads.find((p) => p.index === index)) || pads[0]!;
+      return {
+        dev: { axes: Array.from(pad.axes), buttons: pad.buttons.map((b) => b.pressed) },
+        id: pad.id,
+        index: pad.index,
+        mapping: pad.mapping ?? '',
+      };
+    }
+  }
+  // Fallback: macOS Steam virtual Xbox 360 GamePad-1 (0x045e:0x028e) via WebHID
+  // when Chromium's Gamepad API returns no devices.
+  return webHidGamepad.read();
 }
 
 interface PseudoTxState {
@@ -284,6 +291,7 @@ export const usePseudoTxStore = create<PseudoTxState>((set, get) => ({
   disable: () => {
     get().disableVehicleControl();
     writeEnabledFlag(false);
+    webHidGamepad.stop();
     const { pollTimer } = get();
     if (pollTimer) clearInterval(pollTimer);
     // Hand SITL back to its own safe defaults rather than leaving the last stick values latched.
