@@ -15,6 +15,8 @@ export interface ArDisplayInfo {
   isPrimary: boolean;
   /** True when display resolution looks like Full-SBS AR glasses (e.g. 3840x1080). */
   isLikelyArSbs: boolean;
+  /** True when display EDID label matches known AR glasses brands (XREAL, Nreal, Rokid, VITURE, RayNeo). */
+  isLikelyArBrand?: boolean;
 }
 
 export interface OpenArDisplayRequest {

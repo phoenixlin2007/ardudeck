@@ -168,6 +168,7 @@
       "horizonLock": "Horizon Lock",
       "invertPitch": "Invert Pitch",
       "invertYaw": "Invert Yaw",
+      "primaryTag": "Primary",
       "projectFullscreen": "Project to AR Glasses (Fullscreen)",
       "recenter": "Recenter (R)",
       "returnWindowed": "Return 3D Window",
@@ -176,6 +177,8 @@
       "stereoHalf": "Half-SBS",
       "stereoOff": "2D Off",
       "stereoOutput": "3D Stereo Output",
+      "targetDisplayAuto": "Auto (Prefer AR Glasses)",
+      "targetDisplayLabel": "Target Display",
       "title": "XREAL AR Glasses (3D FPV)",
       "trackMode": "FPV Head-Track Mode",
       "windowTitle": "ArduDeck 3D AR FPV"

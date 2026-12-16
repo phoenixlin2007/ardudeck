@@ -22,6 +22,7 @@ import type {
 } from '../shared/window-types.js';
 import { IPC_CHANNELS } from '../shared/ipc-channels.js';
 import type { ArDisplayInfo, OpenArDisplayRequest, OpenArDisplayResult } from '../shared/xreal-types.js';
+import { isLikelyArDisplayLabel, pickArDisplay } from '../shared/ar-display-select.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -308,36 +309,34 @@ export function listDisplays(): ArDisplayInfo[] {
     const physW = Math.round(d.bounds.width * scale);
     const physH = Math.round(d.bounds.height * scale);
     const aspect = physW / Math.max(1, physH);
+    const label = d.label || `Display ${idx + 1}`;
     // XREAL Full-SBS is 3840x1080 (32:9, aspect ~3.56). Checking physical pixels
     // handles macOS HiDPI scaling (e.g. 1920x540 @ 2x) while aspect >= 3.2 avoids
     // misclassifying standard 16:9 4K monitors (3840x2160).
     const isLikelyArSbs = physW >= 3840 && physH >= 1080 && aspect >= 3.2;
+    const isLikelyArBrand = isLikelyArDisplayLabel(label);
     return {
       id: d.id,
-      label: d.label || `Display ${idx + 1}`,
+      label,
       bounds: { x: d.bounds.x, y: d.bounds.y, width: d.bounds.width, height: d.bounds.height },
       scaleFactor: scale,
       isPrimary: d.id === primaryId,
       isLikelyArSbs,
+      isLikelyArBrand,
     };
   });
 }
 
 /**
  * Open (or relaunch) the 3D Sim World window fullscreen on an external AR
- * display (e.g. XREAL Air 2 Pro in 3840x1080 Full-SBS mode).
+ * display (e.g. XREAL Air 2 Pro in 3840x1080 Full-SBS or 1920x1080 2D mode).
  *
  * Not persisted into workspaceStore.detachedWindows so unplugging the glasses
  * never leaves an orphaned fullscreen window on next app launch.
  */
 export function openArDisplayWindow(req: OpenArDisplayRequest = {}): OpenArDisplayResult {
   const displays = listDisplays();
-  const target =
-    (req.displayId !== undefined ? displays.find((d) => d.id === req.displayId) : undefined) ??
-    displays.find((d) => d.isLikelyArSbs && !d.isPrimary) ??
-    displays.find((d) => d.isLikelyArSbs) ??
-    displays.find((d) => !d.isPrimary) ??
-    displays[0]!;
+  const target = pickArDisplay(displays, { displayId: req.displayId }) ?? displays[0]!;
 
   // Close any existing detached sim-world so we don't run two heavy WebGL scenes.
   // Delete from map BEFORE closing so its async 'closed' event cannot delete the new window.
@@ -419,14 +418,18 @@ export function openArDisplayWindow(req: OpenArDisplayRequest = {}): OpenArDispl
   };
   detached.set(id, reg);
 
+  let trackedDisplayId = target.id;
+  const trackedDisplayLabel = target.label;
+
   const syncArBounds = () => {
     if (win.isDestroyed()) return;
     const all = listDisplays();
-    const matched =
-      all.find((d) => d.id === target.id) ??
-      all.find((d) => !d.isPrimary) ??
-      all[0];
+    const matched = pickArDisplay(all, {
+      displayId: trackedDisplayId,
+      displayLabel: trackedDisplayLabel,
+    });
     if (!matched) return;
+    trackedDisplayId = matched.id;
     win.setBounds(matched.bounds);
     if (process.platform === 'darwin') {
       win.setSimpleFullScreen(true);
@@ -437,8 +440,13 @@ export function openArDisplayWindow(req: OpenArDisplayRequest = {}): OpenArDispl
 
   const onDisplayMetricsChanged = (_event: Electron.Event, display: Electron.Display) => {
     if (win.isDestroyed()) return;
-    const primary = screen.getPrimaryDisplay();
-    if (display.id === target.id || display.id !== primary.id) {
+    const all = listDisplays();
+    const targetStillExists = all.some((d) => d.id === trackedDisplayId);
+    if (
+      display.id === trackedDisplayId ||
+      !targetStillExists ||
+      isLikelyArDisplayLabel(display.label)
+    ) {
       syncArBounds();
     }
   };

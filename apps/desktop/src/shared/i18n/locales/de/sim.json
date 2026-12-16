@@ -168,6 +168,7 @@
       "horizonLock": "Horizont-Stabil",
       "invertPitch": "Neigen umkehren",
       "invertYaw": "Drehen umkehren",
+      "primaryTag": "Primär",
       "projectFullscreen": "Auf AR-Brille projizieren (Vollbild)",
       "recenter": "Zentrieren (R)",
       "returnWindowed": "Zurück zum 3D-Fenster",
@@ -176,6 +177,8 @@
       "stereoHalf": "Half-SBS",
       "stereoOff": "2D Aus",
       "stereoOutput": "3D-Stereo-Ausgabe",
+      "targetDisplayAuto": "Auto (AR-Brille bevorzugen)",
+      "targetDisplayLabel": "Zielbildschirm",
       "title": "XREAL AR-Brille (3D FPV)",
       "trackMode": "FPV-Headtracking-Modus",
       "windowTitle": "ArduDeck 3D AR FPV"

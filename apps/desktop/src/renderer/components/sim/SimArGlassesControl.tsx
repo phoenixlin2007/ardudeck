@@ -8,6 +8,7 @@
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { ArDisplayInfo, SimHeadTrackMode, SimStereoMode } from '../../../shared/xreal-types';
+import { pickArDisplay } from '../../../shared/ar-display-select';
 import type { XrealDisplayMode } from '../../ar/xreal-protocol';
 import { isWebHidSupported } from '../../ar/xreal-webhid';
 import { useXrealStore } from '../../stores/xreal-store';
@@ -49,6 +50,8 @@ export function SimArGlassesControl({
   const headTrackMode = useXrealStore((s) => s.headTrackMode);
   const invertPitch = useXrealStore((s) => s.invertPitch);
   const invertYaw = useXrealStore((s) => s.invertYaw);
+  const preferredDisplayId = useXrealStore((s) => s.preferredDisplayId);
+  const preferredDisplayLabel = useXrealStore((s) => s.preferredDisplayLabel);
 
   const connectWebHid = useXrealStore((s) => s.connectWebHid);
   const startOpenTrack = useXrealStore((s) => s.startOpenTrack);
@@ -60,6 +63,7 @@ export function SimArGlassesControl({
   const setHeadTrackMode = useXrealStore((s) => s.setHeadTrackMode);
   const setInvertPitch = useXrealStore((s) => s.setInvertPitch);
   const setInvertYaw = useXrealStore((s) => s.setInvertYaw);
+  const setPreferredDisplay = useXrealStore((s) => s.setPreferredDisplay);
 
   const webHidSupported = isWebHidSupported();
 
@@ -165,23 +169,55 @@ export function SimArGlassesControl({
           await setGlassesDisplayMode('2d-60');
           switched = true;
         }
+        let latestDisplays = displays;
         if (switched) {
           // Wait until OS finishes DisplayPort EDID re-enumeration (up to 4.5s)
           const wantSbs = targetStereo === 'sbs-full';
           for (let attempt = 0; attempt < 11; attempt++) {
             await new Promise((r) => setTimeout(r, 400));
             const list = await refreshDisplays();
-            const ext = list.find((d) => !d.isPrimary);
-            if (ext && ext.isLikelyArSbs === wantSbs) break;
+            latestDisplays = list;
+            const matched = pickArDisplay(list, {
+              displayId: preferredDisplayId,
+              displayLabel: preferredDisplayLabel,
+            });
+            if (matched && matched.isLikelyArSbs === wantSbs) break;
           }
         }
+        // Refresh display list once if not yet populated so we pick the right displayId
+        if (latestDisplays.length === 0) {
+          latestDisplays = await refreshDisplays();
+        }
+        const finalTarget = pickArDisplay(latestDisplays, {
+          displayId: preferredDisplayId,
+          displayLabel: preferredDisplayLabel,
+        });
+        // Release local WebHID handle before spawning the AR fullscreen window so
+        // Windows/macOS lets the new window open the XREAL HID interfaces immediately.
+        if (activeSource === 'webhid') {
+          await disconnect();
+        }
+        await window.electronAPI.openArDisplay({
+          ...(finalTarget ? { displayId: finalTarget.id } : {}),
+          stereoMode: targetStereo,
+          cameraMode: 'fpv',
+          headSource: activeSource,
+          title: t('sim:worldView.ar.windowTitle'),
+        });
+        closePopover();
+        return;
       }
-      // Release local WebHID handle before spawning the AR fullscreen window so
-      // Windows/macOS lets the new window open the XREAL HID interfaces immediately.
+      // Non-MCU / OpenTrack path
+      const latestDisplays = displays.length > 0 ? displays : await refreshDisplays();
+      const finalTarget = pickArDisplay(latestDisplays, {
+        displayId: preferredDisplayId,
+        displayLabel: preferredDisplayLabel,
+      });
       if (activeSource === 'webhid') {
         await disconnect();
       }
       await window.electronAPI.openArDisplay({
+        ...(finalTarget ? { displayId: finalTarget.id } : {}),
         stereoMode: targetStereo,
         cameraMode: 'fpv',
         headSource: activeSource,
@@ -194,10 +230,14 @@ export function SimArGlassesControl({
   };
 
   const activeHighlight = connected || stereoMode !== 'off';
-  const arDisplayMatch =
-    displays.find((d) => d.isLikelyArSbs && !d.isPrimary) ??
-    displays.find((d) => d.isLikelyArSbs) ??
-    displays.find((d) => !d.isPrimary);
+  const arDisplayMatch = pickArDisplay(displays, {
+    displayId: preferredDisplayId,
+    displayLabel: preferredDisplayLabel,
+  });
+  const selectedDisplayValue =
+    preferredDisplayId != null && displays.some((d) => d.id === preferredDisplayId)
+      ? String(preferredDisplayId)
+      : 'auto';
 
   return (
     <div className="relative">
@@ -462,9 +502,50 @@ export function SimArGlassesControl({
               </div>
             </div>
 
-            {/* 5. Launch fullscreen on external AR display */}
+            {/* 5. Target display selector + launch fullscreen on external AR display */}
             {!arFullscreen && (
               <div className="border-t border-subtle pt-2">
+                {displays.length > 0 && (
+                  <div className="mb-2">
+                    <label
+                      htmlFor="ar-target-display-select"
+                      className="mb-1 block text-[10px] font-semibold uppercase tracking-wide text-content-tertiary"
+                    >
+                      {t('sim:worldView.ar.targetDisplayLabel')}
+                    </label>
+                    <select
+                      id="ar-target-display-select"
+                      value={selectedDisplayValue}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        if (val === 'auto') {
+                          setPreferredDisplay(null, null);
+                        } else {
+                          const id = Number(val);
+                          const d = displays.find((item) => item.id === id);
+                          setPreferredDisplay(Number.isFinite(id) ? id : null, d?.label ?? null);
+                        }
+                      }}
+                      className="w-full rounded-md border border-subtle bg-surface-raised px-2 py-1 text-[11px] text-content focus:border-blue-500 focus:outline-none"
+                    >
+                      <option value="auto">{t('sim:worldView.ar.targetDisplayAuto')}</option>
+                      {displays.map((d) => {
+                        const physW = Math.round(d.bounds.width * (d.scaleFactor || 1));
+                        const physH = Math.round(d.bounds.height * (d.scaleFactor || 1));
+                        const tag = d.isPrimary
+                          ? ` [${t('sim:worldView.ar.primaryTag')}]`
+                          : d.isLikelyArBrand || d.isLikelyArSbs
+                            ? ' [AR]'
+                            : '';
+                        return (
+                          <option key={d.id} value={String(d.id)}>
+                            {d.label} ({physW}×{physH}){tag}
+                          </option>
+                        );
+                      })}
+                    </select>
+                  </div>
+                )}
                 <button
                   type="button"
                   disabled={launching}

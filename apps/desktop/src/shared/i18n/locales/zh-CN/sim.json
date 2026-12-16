@@ -168,6 +168,7 @@
       "horizonLock": "水平稳定 (防晕)",
       "invertPitch": "反转俯仰",
       "invertYaw": "反转左右",
+      "primaryTag": "主屏幕",
       "projectFullscreen": "投放到 AR 眼镜全屏",
       "recenter": "归零视角 (R)",
       "returnWindowed": "返回 3D 窗口",
@@ -176,6 +177,8 @@
       "stereoHalf": "Half-SBS",
       "stereoOff": "关闭 (2D)",
       "stereoOutput": "3D 立体输出",
+      "targetDisplayAuto": "自动（优先选 AR 眼镜）",
+      "targetDisplayLabel": "投放目标屏幕",
       "title": "XREAL AR 眼镜 (3D FPV)",
       "trackMode": "FPV 头部追踪模式",
       "windowTitle": "ArduDeck 3D AR FPV"

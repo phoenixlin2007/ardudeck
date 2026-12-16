@@ -61,6 +61,8 @@ interface PersistedXrealSettings {
   floatingScreen: boolean;
   invertPitch: boolean;
   invertYaw: boolean;
+  preferredDisplayId: number | null;
+  preferredDisplayLabel: string | null;
 }
 
 const DEFAULT_SETTINGS: PersistedXrealSettings = {
@@ -70,6 +72,8 @@ const DEFAULT_SETTINGS: PersistedXrealSettings = {
   floatingScreen: false,
   invertPitch: false,
   invertYaw: false,
+  preferredDisplayId: null,
+  preferredDisplayLabel: null,
 };
 
 function loadPersisted(): PersistedXrealSettings {
@@ -95,6 +99,14 @@ function loadPersisted(): PersistedXrealSettings {
       floatingScreen: parsed.floatingScreen === true,
       invertPitch: parsed.invertPitch === true,
       invertYaw: parsed.invertYaw === true,
+      preferredDisplayId:
+        typeof parsed.preferredDisplayId === 'number' && Number.isFinite(parsed.preferredDisplayId)
+          ? parsed.preferredDisplayId
+          : null,
+      preferredDisplayLabel:
+        typeof parsed.preferredDisplayLabel === 'string' && parsed.preferredDisplayLabel.length > 0
+          ? parsed.preferredDisplayLabel
+          : null,
     };
   } catch {
     return DEFAULT_SETTINGS;
@@ -133,6 +145,8 @@ export interface XrealStoreState {
   floatingScreen: boolean;
   invertPitch: boolean;
   invertYaw: boolean;
+  preferredDisplayId: number | null;
+  preferredDisplayLabel: string | null;
 
   connectWebHid: (opts?: { silentOnly?: boolean }) => Promise<void>;
   startOpenTrack: (port?: number) => Promise<void>;
@@ -146,6 +160,7 @@ export interface XrealStoreState {
   toggleFixedView: () => void;
   setInvertPitch: (invert: boolean) => void;
   setInvertYaw: (invert: boolean) => void;
+  setPreferredDisplay: (id: number | null, label: string | null) => void;
 }
 
 // Singleton WebHID client & OpenTrack subscription outside React state
@@ -201,6 +216,8 @@ export const useXrealStore = create<XrealStoreState>((set, get) => ({
   floatingScreen: initial.floatingScreen,
   invertPitch: initial.invertPitch,
   invertYaw: initial.invertYaw,
+  preferredDisplayId: initial.preferredDisplayId,
+  preferredDisplayLabel: initial.preferredDisplayLabel,
 
   connectWebHid: async (opts) => {
     set({ connecting: true, error: null });
@@ -421,6 +438,8 @@ export const useXrealStore = create<XrealStoreState>((set, get) => ({
       floatingScreen: s.floatingScreen,
       invertPitch: s.invertPitch,
       invertYaw: s.invertYaw,
+      preferredDisplayId: s.preferredDisplayId,
+      preferredDisplayLabel: s.preferredDisplayLabel,
     });
   },
 
@@ -435,6 +454,8 @@ export const useXrealStore = create<XrealStoreState>((set, get) => ({
       floatingScreen: s.floatingScreen,
       invertPitch: s.invertPitch,
       invertYaw: s.invertYaw,
+      preferredDisplayId: s.preferredDisplayId,
+      preferredDisplayLabel: s.preferredDisplayLabel,
     });
   },
 
@@ -451,6 +472,8 @@ export const useXrealStore = create<XrealStoreState>((set, get) => ({
       floatingScreen: s.floatingScreen,
       invertPitch: s.invertPitch,
       invertYaw: s.invertYaw,
+      preferredDisplayId: s.preferredDisplayId,
+      preferredDisplayLabel: s.preferredDisplayLabel,
     });
   },
 
@@ -465,6 +488,8 @@ export const useXrealStore = create<XrealStoreState>((set, get) => ({
       floatingScreen,
       invertPitch: prev.invertPitch,
       invertYaw: prev.invertYaw,
+      preferredDisplayId: prev.preferredDisplayId,
+      preferredDisplayLabel: prev.preferredDisplayLabel,
     });
     if (floatingScreen) {
       let switchedHw = false;
@@ -500,6 +525,8 @@ export const useXrealStore = create<XrealStoreState>((set, get) => ({
       floatingScreen: s.floatingScreen,
       invertPitch,
       invertYaw: s.invertYaw,
+      preferredDisplayId: s.preferredDisplayId,
+      preferredDisplayLabel: s.preferredDisplayLabel,
     });
   },
 
@@ -514,6 +541,23 @@ export const useXrealStore = create<XrealStoreState>((set, get) => ({
       floatingScreen: s.floatingScreen,
       invertPitch: s.invertPitch,
       invertYaw,
+      preferredDisplayId: s.preferredDisplayId,
+      preferredDisplayLabel: s.preferredDisplayLabel,
+    });
+  },
+
+  setPreferredDisplay: (preferredDisplayId: number | null, preferredDisplayLabel: string | null) => {
+    set({ preferredDisplayId, preferredDisplayLabel });
+    const s = get();
+    savePersisted({
+      stereoMode: s.stereoMode,
+      eyeSepM: s.eyeSepM,
+      headTrackMode: s.headTrackMode,
+      floatingScreen: s.floatingScreen,
+      invertPitch: s.invertPitch,
+      invertYaw: s.invertYaw,
+      preferredDisplayId,
+      preferredDisplayLabel,
     });
   },
 }));
@@ -532,6 +576,8 @@ if (typeof window !== 'undefined') {
         floatingScreen: next.floatingScreen,
         invertPitch: next.invertPitch,
         invertYaw: next.invertYaw,
+        preferredDisplayId: next.preferredDisplayId,
+        preferredDisplayLabel: next.preferredDisplayLabel,
       });
     } else if (ev.key === REMOTE_CMD_KEY && ev.newValue) {
       try {
