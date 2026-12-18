@@ -146,10 +146,9 @@ jobs:
           gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber "${files[@]}"
 
   build-mac-arm64:
-    # Pinned: the macos-26-arm64 image build 20260831.0337 (current macos-latest)
-    # breaks electron-builder's temp keychain (SecKeychainUnlock on
-    # set-key-partition-list); 20260728 was fine. Re-evaluate on the next image roll.
-    runs-on: macos-15
+    # Unsigned fork builds skip Apple temp-keychain signing, so we use the main
+    # Apple Silicon runner pool (macos-latest) to avoid macos-15 capacity stalls.
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
 
