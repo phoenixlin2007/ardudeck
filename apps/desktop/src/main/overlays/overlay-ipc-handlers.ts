@@ -19,17 +19,31 @@ const apiKeyStore = new Store<ApiKeyStoreSchema>({
   defaults: { keys: {} },
 });
 
+const ENC_PREFIX = 'enc:';
+
 export function getApiKey(service: string): string | null {
   const stored = apiKeyStore.get('keys')[service];
   if (!stored) return null;
-  try {
-    if (safeStorage.isEncryptionAvailable()) {
-      return safeStorage.decryptString(Buffer.from(stored, 'base64'));
+  if (stored.startsWith(ENC_PREFIX)) {
+    try {
+      if (safeStorage.isEncryptionAvailable()) {
+        return safeStorage.decryptString(Buffer.from(stored.slice(ENC_PREFIX.length), 'base64'));
+      }
+    } catch {
+      return null;
     }
-    return stored;
-  } catch {
     return null;
   }
+  // Legacy entries (without prefix) may be safeStorage base64 or plaintext fallback.
+  if (safeStorage.isEncryptionAvailable()) {
+    try {
+      return safeStorage.decryptString(Buffer.from(stored, 'base64'));
+    } catch {
+      // Plaintext fallback (e.g. stored when keychain was unavailable on unsigned macOS / Linux)
+      return stored;
+    }
+  }
+  return stored;
 }
 
 function setApiKey(service: string, key: string): void {
@@ -37,7 +51,12 @@ function setApiKey(service: string, key: string): void {
   if (!key) {
     delete keys[service];
   } else if (safeStorage.isEncryptionAvailable()) {
-    keys[service] = safeStorage.encryptString(key).toString('base64');
+    try {
+      keys[service] = ENC_PREFIX + safeStorage.encryptString(key).toString('base64');
+    } catch {
+      // Fall back to local electron-store if OS keychain denies access on unsigned builds
+      keys[service] = key;
+    }
   } else {
     keys[service] = key;
   }

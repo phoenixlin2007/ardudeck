@@ -159,20 +159,40 @@ function attachSharedGoogleSession(plugin: GoogleCloudAuthPlugin, apiKey: string
       auth.sessionToken = entry.sessionToken;
       return cloneTilesetRoot(entry.rootJson);
     }
-    const promise = (async (): Promise<CachedGoogleSession> => {
-      const json = await origFetchData(url, options);
+    const promise = (async (): Promise<CachedGoogleSession | null> => {
+      const resOrJson = await origFetchData(url, options);
+      if (resOrJson instanceof Response) {
+        if (!resOrJson.ok) {
+          throw new Error(`Google 3D Tiles HTTP ${resOrJson.status}`);
+        }
+        return null;
+      }
+      if (
+        resOrJson &&
+        typeof resOrJson === 'object' &&
+        'error' in resOrJson &&
+        !('root' in resOrJson)
+      ) {
+        const errObj = (resOrJson as { error?: { message?: string; code?: number } }).error;
+        throw new Error(errObj?.message || `Google 3D Tiles API error (${errObj?.code ?? 'unknown'})`);
+      }
+      if (!resOrJson || typeof resOrJson !== 'object' || !('root' in resOrJson)) {
+        return null;
+      }
       const entry: CachedGoogleSession = {
-        rootJson: cloneTilesetRoot(json),
+        rootJson: cloneTilesetRoot(resOrJson),
         sessionToken: auth.sessionToken,
         fetchedAt: Date.now(),
       };
-      googleSessions.set(apiKey, entry);
+      if (auth.sessionToken) {
+        googleSessions.set(apiKey, entry);
+      }
       return entry;
     })();
-    googleSessionPending.set(apiKey, promise);
+    googleSessionPending.set(apiKey, promise as Promise<CachedGoogleSession>);
     try {
       const entry = await promise;
-      return cloneTilesetRoot(entry.rootJson);
+      return entry ? cloneTilesetRoot(entry.rootJson) : null;
     } finally {
       if (googleSessionPending.get(apiKey) === promise) {
         googleSessionPending.delete(apiKey);

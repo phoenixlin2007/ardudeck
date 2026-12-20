@@ -269,6 +269,7 @@ export default function SimWorldView({
   // Geo origin (first valid fix) for converting MAVLink lat/lon to local metres
   // when driving the world from telemetry rather than the ArduDeck Sim engine.
   const geoOriginRef = useRef<{ lat: number; lon: number } | null>(null);
+  const homeAltMslRef = useRef<number | null>(null);
   // Bumped when the world's geo anchor moves, so the terrain rebuilds around it.
   const [originRev, setOriginRev] = useState(0);
   // Guard so a site's saved obstacle set is loaded only once per origin.
@@ -582,6 +583,9 @@ export default function SimWorldView({
         // place on the map.
         const engHome = primary?.home;
         if (engHome && (engHome.lat !== 0 || engHome.lng !== 0)) {
+          if (typeof engHome.alt === 'number' && Number.isFinite(engHome.alt)) {
+            homeAltMslRef.current = engHome.alt;
+          }
           const cur = geoOriginRef.current;
           if (!cur || Math.abs(cur.lat - engHome.lat) > 1e-5 || Math.abs(cur.lon - engHome.lng) > 1e-5) {
             geoOriginRef.current = { lat: engHome.lat, lon: engHome.lng };
@@ -606,7 +610,10 @@ export default function SimWorldView({
             (activeKey ? vehicleLatLon(byVehicle[activeKey]) : null) ??
             known.map((v) => vehicleLatLon(byVehicle[v.key])).find((ll): ll is { lat: number; lon: number } => ll != null) ??
             flatLatLon();
-          if (seed) geoOriginRef.current = seed;
+          if (seed) {
+            geoOriginRef.current = seed;
+            setOriginRev((r) => r + 1);
+          }
         }
 
         const o = geoOriginRef.current;
@@ -757,7 +764,11 @@ export default function SimWorldView({
         // Universal fallback: drive the world from MAVLink telemetry, so ANY
         // SITL (built-in physics) - or a real connected vehicle - shows up here,
         // not only the ArduDeck Sim engine.
+        const hadOrigin = geoOriginRef.current !== null;
         primary = telemetryToState(geoOriginRef);
+        if (!hadOrigin && geoOriginRef.current) {
+          setOriginRev((r) => r + 1);
+        }
         const t = useTelemetryStore.getState();
         const cls = getVehicleClass(useConnectionStore.getState().connectionState.mavType, { qEnable: qEnableRef.current });
         frames = primary
@@ -1022,6 +1033,12 @@ export default function SimWorldView({
   });
   const [geoidUndulationM, setGeoidUndulationM] = useState<number>(0);
   const [renderFps, setRenderFps] = useState<number>(0);
+  const [missingKeyNotice, setMissingKeyNotice] = useState(false);
+
+  // Ensure detached Sim World / AR windows always pick up the latest saved API keys on mount.
+  useEffect(() => {
+    void useMapKeysStore.getState().refresh(false);
+  }, []);
 
   useEffect(() => {
     const scene = sceneRef.current;
@@ -1055,7 +1072,7 @@ export default function SimWorldView({
   useEffect(() => {
     const origin = geoOriginRef.current ?? flatLatLon();
     const p = useTelemetryStore.getState().position;
-    const homeElevFromTel = p.lat !== 0 || p.lon !== 0 ? p.alt - p.relativeAlt : 0;
+    const homeElevFromTel = p.lat !== 0 || p.lon !== 0 ? p.alt - p.relativeAlt : (homeAltMslRef.current ?? 0);
     const homeElev = origin && simGrid ? sampleElevation(simGrid, origin.lat, origin.lon) : homeElevFromTel;
     let config: Svt3dTilesSceneConfig | null = null;
     if (googleTilesActive) {
@@ -1357,11 +1374,20 @@ export default function SimWorldView({
           onClick={() => {
             if (tiles3dMode === 'google') {
               setSvt3dTilesMode('off');
-            } else if (google3dTilesKey.length > 0) {
-              setSvt3dTilesMode('google');
-            } else {
-              useNavigationStore.getState().setView('settings', 'maps:svt-3d-tiles');
+              setMissingKeyNotice(false);
+              return;
             }
+            void useMapKeysStore.getState().refresh(false).then(() => {
+              const key = useMapKeysStore.getState().google3dTilesKey;
+              if (key.length > 0) {
+                setMissingKeyNotice(false);
+                setSvt3dTilesMode('google');
+              } else {
+                setMissingKeyNotice(true);
+                void window.electronAPI?.focusMainWindow?.();
+                useNavigationStore.getState().setView('settings', 'maps:svt-3d-tiles');
+              }
+            });
           }}
           data-tip={google3dTilesKey.length > 0 ? t('camera:panel.tiles3d.googleTip') : t('camera:panel.tiles3d.googleNeedsKey')}
           className={`rounded-lg border border-subtle px-3 py-1.5 text-xs font-medium shadow-lg transition-colors ${
@@ -1485,6 +1511,26 @@ export default function SimWorldView({
       {terrainError && (
         <div className="absolute top-14 right-3 z-10 rounded-md border border-rose-500/30 bg-rose-500/10 px-2.5 py-1 text-[11px] text-rose-300 pointer-events-none">
           {t(terrainError)}
+        </div>
+      )}
+
+      {missingKeyNotice && google3dTilesKey.length === 0 && (
+        <div className="absolute top-14 right-3 z-20 flex items-center gap-2 rounded-lg border border-sky-500/40 bg-slate-900/90 px-3 py-1.5 text-xs text-sky-200 shadow-xl backdrop-blur-md">
+          <span>{t('camera:panel.tiles3d.googleNeedsKey')}</span>
+          <button
+            type="button"
+            onClick={() => setMissingKeyNotice(false)}
+            className="text-[11px] text-white/60 hover:text-white"
+          >
+            ✕
+          </button>
+        </div>
+      )}
+
+      {any3dTilesActive && tiles3dState.status === 'loading' && (
+        <div className="pointer-events-none absolute top-14 right-3 z-20 flex items-center gap-2 rounded-lg border border-sky-500/30 bg-slate-900/85 px-2.5 py-1 text-[11px] text-sky-200 shadow-lg backdrop-blur-md">
+          <div className="h-3 w-3 animate-spin rounded-full border-2 border-sky-300/30 border-t-sky-300" />
+          <span>{t('camera:svt.loading3dTiles')}</span>
         </div>
       )}
 

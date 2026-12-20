@@ -2216,7 +2216,16 @@ function Svt3dTilesSettingsCard() {
         ns="google3dTiles"
         href="https://developers.google.com/maps/documentation/tile/3d-tiles"
         linkLabel="developers.google.com"
-        onSaved={() => void useMapKeysStore.getState().refresh()}
+        onSaved={() => {
+          void useMapKeysStore.getState().refresh(true).then(() => {
+            if (
+              useMapKeysStore.getState().google3dTiles &&
+              useCameraStore.getState().svt3dTilesMode === 'off'
+            ) {
+              useCameraStore.getState().setSvt3dTilesMode('google');
+            }
+          });
+        }}
       />
 
       <div className="mt-4 pt-4 border-t border-subtle space-y-3">
