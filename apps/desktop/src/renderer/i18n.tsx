@@ -12,7 +12,7 @@ export async function initRendererI18n(): Promise<void> {
   } catch {
     // Main not ready (tests, storybook-style mounts): stay on the default language.
   }
-  window.electronAPI.onLanguageChanged?.((state) => void i18n.changeLanguage(state.language));
+  window.electronAPI?.onLanguageChanged?.((state) => void i18n.changeLanguage(state.language));
 }
 
 /** Remounts the tree on language change so plain t() calls outside hooks refresh too. */

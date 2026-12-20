@@ -162,10 +162,9 @@ jobs:
           gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber "${files[@]}"
 
   build-mac-arm64:
-    # Pinned: the macos-26-arm64 image build 20260831.0337 (current macos-latest)
-    # breaks electron-builder's temp keychain (SecKeychainUnlock on
-    # set-key-partition-list); 20260728 was fine. Re-evaluate on the next image roll.
-    runs-on: macos-15
+    # Unsigned fork builds skip Apple temp-keychain signing, so we use the main
+    # Apple Silicon runner pool (macos-latest) to avoid macos-15 capacity stalls.
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
 
@@ -248,7 +247,12 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           CSC_FOR_PULL_REQUEST: 'true'
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: pnpm package --mac --arm64 --publish never
+        run: |
+          if [ -z "$CSC_LINK" ]; then
+            unset CSC_LINK CSC_KEY_PASSWORD
+            export CSC_IDENTITY_AUTO_DISCOVERY=false
+          fi
+          pnpm package --mac --arm64 --publish never
 
       - name: Upload macOS arm64 dmg
         uses: actions/upload-artifact@v4
@@ -375,7 +379,12 @@ jobs:
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
           CSC_FOR_PULL_REQUEST: 'true'
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: pnpm package --mac --x64 --publish never
+        run: |
+          if [ -z "$CSC_LINK" ]; then
+            unset CSC_LINK CSC_KEY_PASSWORD
+            export CSC_IDENTITY_AUTO_DISCOVERY=false
+          fi
+          pnpm package --mac --x64 --publish never
 
       - name: Upload macOS x64 dmg
         uses: actions/upload-artifact@v4

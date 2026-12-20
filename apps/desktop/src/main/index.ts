@@ -16,9 +16,12 @@ import { setupBasemapIpc } from './basemaps/basemap-ipc.js';
 import { setupBuildingCacheHandlers } from './building-cache.js';
 import { MODULE_SCHEME_PRIVILEGES, setupModuleProtocol } from './modules/module-protocol.js';
 import { ASSET_SCHEME_PRIVILEGES, setupAssetProtocol } from './terrain/asset-protocol.js';
+import { setupCustomModelsLoader } from './terrain/custom-models-loader.js';
 import { MEDIA_SCHEME_PRIVILEGES, setupMediaProtocol } from './media/media-library.js';
 import { setupDeepLinks, handleStartupArgs, flushPendingDeepLink, deliverDeepLinkUrl } from './modules/deep-link.js';
 import { initWindowManager, restoreDetachedWindows, setupWindowManagerIpc, getMainFullScreen, setMainFullScreen, registerSecondaryWindow } from './window-manager.js';
+import { setupTouchLanServer, stopTouchLanServer } from './touch-lan-server.js';
+import { setupXrealOpenTrackIpc, stopXrealOpenTrack } from './xreal-opentrack.js';
 import { createSplashWindow, splashSetStatus, closeSplash } from './splash-window.js';
 import { initMainI18n, setupI18nIpc } from './i18n-main.js';
 import { setupHidPermissions } from './input/hid-permissions.js';
@@ -438,6 +441,7 @@ app.whenReady().then(() => {
   // IPC handlers wire up, so safeSend's broadcast() helper can see it.
   initWindowManager(mainWindow);
   setupWindowManagerIpc();
+  setupXrealOpenTrackIpc();
   setupI18nIpc();
 
   // Setup IPC handlers
@@ -447,6 +451,10 @@ app.whenReady().then(() => {
   setupTileCacheHandlers(mainWindow);
   setupBasemapIpc();
   setupBuildingCacheHandlers(mainWindow);
+  setupCustomModelsLoader();
+  if (!isDesktopSurface) {
+    setupTouchLanServer(mainWindow);
+  }
 
   splashSetStatus(splash, t('main:mainIndex.splashInitializing'));
 
@@ -528,7 +536,7 @@ async function cleanupWithDeadline(): Promise<void> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     await Promise.race([
-      cleanupOnShutdown(),
+      Promise.all([cleanupOnShutdown(), stopTouchLanServer(false), stopXrealOpenTrack()]),
       new Promise<void>((resolve) => {
         timer = setTimeout(() => {
           console.warn(`[App] Cleanup did not finish in ${SHUTDOWN_DEADLINE_MS} ms, quitting anyway`);

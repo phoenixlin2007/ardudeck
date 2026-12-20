@@ -19,6 +19,7 @@ import { useActiveCargoTheme } from './hooks/useTheme';
 import { ParametersView } from './components/parameters/ParametersView';
 import { DeepLinkInstallPrompt } from './components/modules/DeepLinkInstallPrompt';
 import { MissionPlanningView } from './components/mission';
+import { TouchMissionLauncher } from './components/touch-mission/TouchMissionLauncher';
 import { SettingsView } from './components/settings';
 import { FirmwareFlashView } from './components/firmware';
 import CliView from './components/cli/CliView';
@@ -95,6 +96,7 @@ import { ProfileApplyOverlay } from './components/settings/vehicle-profile/Profi
 import { ParameterCompareModalRoot } from './components/parameters/ParameterCompareModalRoot';
 import { WiringCheckPrompt } from './components/parameters/WiringCheckPrompt';
 import { GlobalTooltip } from './components/GlobalTooltip';
+import { ArProjectionBanner } from './components/sim/ArProjectionBanner';
 import { GuideImportChoice } from './components/guides/GuideImportChoice';
 import { ActivityIndicator } from './components/ui/ActivityIndicator';
 import type { ElectronAPI } from '../main/preload';
@@ -817,6 +819,11 @@ function App() {
       const identity = vehicleIdentityOf(state);
       if (isNewVehicleIdentity(lastVehicleIdentityRef.current, identity)) {
         resetVehicleStores();
+        const activeKey = useActiveVehicleStore.getState().activeVehicleKey ?? state.focus?.vehicleKey ?? null;
+        if (activeKey) {
+          const snapshot = useFleetTelemetryStore.getState().byVehicle[activeKey];
+          if (snapshot) useTelemetryStore.getState().updateBatch(snapshot);
+        }
       }
       if (identity !== null) lastVehicleIdentityRef.current = identity;
     });
@@ -1356,6 +1363,7 @@ function App() {
     <AppTourProvider>
     <AppShell>
       <GlobalTooltip />
+      <ArProjectionBanner />
       <GuideImportChoice />
       <ReplayChooser />
       <ActivityIndicator />
@@ -1484,6 +1492,7 @@ function App() {
     </div>
     <ParamLinkNotice />
     <ModuleDock />
+    <TouchMissionLauncher />
     <ModuleProposalDialog />
     <MissionFitDialog />
     <ProductionWriteDialog />

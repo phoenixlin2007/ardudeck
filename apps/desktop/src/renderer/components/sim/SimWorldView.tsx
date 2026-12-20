@@ -8,12 +8,18 @@
  */
 
 import { useEffect, useRef, useState, useCallback } from 'react';
-import { SvtImageryPicker } from '../camera/svt/SvtImageryPicker';
+import { SvtImageryPicker, Svt3dTilesPicker } from '../camera/svt/SvtImageryPicker';
+import type { Svt3dTilesSceneConfig, Svt3dTilesState } from '../camera/svt/svt-3d-tiles';
+import { isValidCustomTilesUrl, valid3dTilesMode } from '../camera/svt/svt-3d-tiles-sources';
+import { useMapKeysStore } from '../../stores/map-keys-store';
+import { useNavigationStore } from '../../stores/navigation-store';
 import { useTranslation } from 'react-i18next';
 import { useSimStateStore, type SimStateMessage } from '../../stores/sim-state-store';
 import { useTelemetryStore } from '../../stores/telemetry-store';
-import { meshesFor, useSceneMeshStore } from '../../stores/scene-mesh-store';
-import { createSimWorldScene, type SimWorldScene, type SimCameraMode, type SimVehicleFrame, type SimObstacle, type SimWaypoint } from './sim-world-scene';
+import { useSmoothTelemetry } from '../../perf/render-governor';
+import { createSimWorldScene, type SimWorldScene, type SimCameraMode, type SimVehicleFrame, type SimObstacle, type SimWaypoint, type SimStereoMode } from './sim-world-scene';
+import { SimArGlassesControl } from './SimArGlassesControl';
+import { registerArWindowExitHandler, useXrealStore, xrealHeadPoseRef } from '../../stores/xreal-store';
 import { FlightControlPanel } from '../panels/FlightControlPanel';
 import ObstaclePanel from './ObstaclePanel';
 import SimTestPanel from './SimTestPanel';
@@ -47,8 +53,16 @@ import {
   loadElevationGrid,
   buildTerrainGeometry,
   sampleElevation,
+  M_PER_DEG_LAT,
+  metersPerDegLon,
   type ElevationGrid,
 } from '../camera/svt/svt-terrain';
+import {
+  eulerRatesFromBody,
+  lerpAngle,
+  predictAngle,
+  predictPosition,
+} from '../camera/svt/svt-pose-buffer';
 import {
   WIDE_RING_SPANS_M,
   loadDrapeRings,
@@ -56,6 +70,7 @@ import {
   recenterDistanceM,
 } from '../camera/svt/svt-satellite';
 import { useCameraStore } from '../../stores/camera-store';
+import { meshesFor, useSceneMeshStore } from '../../stores/scene-mesh-store';
 
 /** The sim world is a local patch about the launch point, not the wide SVT
  * one, so the quality level maps to its own densities. */
@@ -218,7 +233,19 @@ function copterFrameClass(model: string | undefined, vehicleType: string): { fra
   return undefined;
 }
 
-export default function SimWorldView() {
+export interface SimWorldViewProps {
+  arFullscreen?: boolean;
+  initialCameraMode?: SimCameraMode;
+  initialStereoMode?: SimStereoMode;
+  initialHeadSource?: 'off' | 'webhid' | 'opentrack';
+}
+
+export default function SimWorldView({
+  arFullscreen = false,
+  initialCameraMode,
+  initialStereoMode,
+  initialHeadSource,
+}: SimWorldViewProps = {}) {
   const { t } = useTranslation();
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -253,7 +280,104 @@ export default function SimWorldView() {
   // so the 3D world picks the right per-airframe model.
   const qEnableRef = useRef<number | undefined>(undefined);
 
-  const [cameraMode, setCameraMode] = useState<SimCameraMode>('orbit');
+  // Keep telemetry store flushes unthrottled while the 3D world is open.
+  useSmoothTelemetry();
+
+  const [cameraMode, setCameraMode] = useState<SimCameraMode>(initialCameraMode ?? 'orbit');
+  const stereoMode = useXrealStore((s) => s.stereoMode);
+  const eyeSepM = useXrealStore((s) => s.eyeSepM);
+  const headTrackMode = useXrealStore((s) => s.headTrackMode);
+  const floatingScreen = useXrealStore((s) => s.floatingScreen);
+  const xrealConnected = useXrealStore((s) => s.connected);
+  const toggleFixedView = useXrealStore((s) => s.toggleFixedView);
+  const recenterXreal = useXrealStore((s) => s.recenter);
+  const headTrackModeRef = useRef(headTrackMode);
+  headTrackModeRef.current = headTrackMode;
+  const [arToolbarVisible, setArToolbarVisible] = useState(!arFullscreen);
+  const [arMenuOpen, setArMenuOpen] = useState(false);
+
+  // Apply initial stereo mode & seamlessly reconnect head tracking when launched
+  // via "Project to AR Glasses (Fullscreen)".
+  useEffect(() => {
+    if (initialStereoMode) {
+      useXrealStore.getState().setStereoMode(initialStereoMode);
+    }
+    let cancelled = false;
+    if (initialHeadSource === 'webhid') {
+      const timers: Array<ReturnType<typeof setTimeout>> = [];
+      const tryConnectIfNeeded = async () => {
+        if (cancelled) return;
+        const st = useXrealStore.getState();
+        if (!st.connected || st.sampleHz === 0) {
+          await st.connectWebHid();
+        }
+      };
+      // Staggered retries cover Windows/macOS HID handle release and DisplayPort
+      // USB re-enumeration after switching between 2D and 3D SBS.
+      timers.push(setTimeout(() => void tryConnectIfNeeded(), 300));
+      timers.push(setTimeout(() => void tryConnectIfNeeded(), 1500));
+      timers.push(setTimeout(() => void tryConnectIfNeeded(), 3000));
+      return () => {
+        cancelled = true;
+        for (const t of timers) clearTimeout(t);
+      };
+    }
+    if (initialHeadSource === 'opentrack') {
+      void useXrealStore.getState().startOpenTrack(4242);
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [initialStereoMode, initialHeadSource]);
+
+  // Clean AR fullscreen exit: optionally switch glasses back to 2D 1080p,
+  // release WebHID handle cleanly, and close this fullscreen window.
+  const exitArFullscreen = useCallback(async (switchTo2d = true) => {
+    const store = useXrealStore.getState();
+    if (store.floatingScreen) {
+      await store.setFloatingScreen(false).catch(() => undefined);
+    }
+    if (switchTo2d && store.source === 'webhid' && store.hasMcu) {
+      await store.setGlassesDisplayMode('2d-60').catch(() => undefined);
+    } else if (switchTo2d) {
+      store.setStereoMode('off');
+    }
+    await store.disconnect().catch(() => undefined);
+    await window.electronAPI?.focusMainWindow?.().catch(() => undefined);
+    window.close();
+  }, []);
+
+  useEffect(() => {
+    if (!arFullscreen) return;
+    registerArWindowExitHandler(exitArFullscreen);
+    const onBeforeUnload = () => {
+      void useXrealStore.getState().disconnect();
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => {
+      registerArWindowExitHandler(null);
+      window.removeEventListener('beforeunload', onBeforeUnload);
+    };
+  }, [arFullscreen, exitArFullscreen]);
+
+  // Keyboard shortcuts: R = recenter AR head pose, Esc = exit AR fullscreen
+  useEffect(() => {
+    const onKeyDown = (ev: KeyboardEvent) => {
+      const target = ev.target as HTMLElement | null;
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
+        return;
+      }
+      if (ev.key === 'r' || ev.key === 'R') {
+        if (useXrealStore.getState().connected) {
+          useXrealStore.getState().recenter();
+        }
+      } else if (ev.key === 'Escape' && arFullscreen) {
+        void exitArFullscreen(true);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [arFullscreen, exitArFullscreen]);
   const [showTerrain, setShowTerrain] = useState(false);
   const satellite = useCameraStore((s) => s.svtSatellite);
   const imagery = useCameraStore((s) => validImagery(s.svtImagery));
@@ -372,7 +496,39 @@ export default function SimWorldView() {
     ro.observe(container);
 
     let lastHud = 0;
+    let lastLoopNow = 0;
+    let fpsFrames = 0;
+    let fpsLastAt = performance.now();
+    const simSmooth = new Map<
+      string,
+      {
+        lastUpdateWall: number;
+        posSampleTime: number;
+        attSampleTime: number;
+        rawLat: number;
+        rawLon: number;
+        rawAlt: number;
+        vN: number;
+        vE: number;
+        vD: number;
+        rawRoll: number;
+        rawPitch: number;
+        rawYaw: number;
+        rollRate: number;
+        pitchRate: number;
+        yawRate: number;
+        shownLat: number;
+        shownLon: number;
+        shownAlt: number;
+        shownRoll: number;
+        shownPitch: number;
+        shownYaw: number;
+      }
+    >();
     const loop = () => {
+      const now = performance.now();
+      const frameDt = lastLoopNow ? Math.min(0.1, (now - lastLoopNow) / 1000) : 0;
+      lastLoopNow = now;
       const engine = useSimStateStore.getState().vehicles;
       let frames: SimVehicleFrame[];
       let primary: SimStateMessage | null;
@@ -461,24 +617,118 @@ export default function SimWorldView() {
         if (o) {
           const d2r = Math.PI / 180;
           const cosLat = Math.cos((o.lat * Math.PI) / 180);
+          const posAlpha = frameDt > 0 ? 1 - Math.exp(-frameDt / 0.12) : 1;
+          const attAlpha = frameDt > 0 ? 1 - Math.exp(-frameDt / 0.04) : 1;
+          const seenKeys = new Set<string>();
           for (const v of known) {
             const t = byVehicle[v.key];
             if (!t) continue;
             const ll = vehicleLatLon(t);
             if (!ll) continue;
-            const north = (ll.lat - o.lat) * 111320;
-            const east = (ll.lon - o.lon) * 111320 * cosLat;
+            seenKeys.add(v.key);
             const relAlt = t.position?.relativeAlt ?? 0;
-            const att = t.attitude ?? { roll: 0, pitch: 0, yaw: 0 };
+            const vN = t.position?.vx ?? 0;
+            const vE = t.position?.vy ?? 0;
+            const vD = t.position?.vz ?? 0;
+            const att = t.attitude ?? { roll: 0, pitch: 0, yaw: 0, rollSpeed: 0, pitchSpeed: 0, yawSpeed: 0 };
+            const rawYaw = att.yaw !== 0 ? ((att.yaw % 360) + 360) % 360 : (t.vfrHud?.heading ?? 0);
+
+            let sm = simSmooth.get(v.key);
+            if (!sm) {
+              sm = {
+                lastUpdateWall: t.lastUpdate,
+                posSampleTime: now,
+                attSampleTime: now,
+                rawLat: ll.lat,
+                rawLon: ll.lon,
+                rawAlt: relAlt,
+                vN,
+                vE,
+                vD,
+                rawRoll: att.roll,
+                rawPitch: att.pitch,
+                rawYaw,
+                rollRate: att.rollSpeed ?? 0,
+                pitchRate: att.pitchSpeed ?? 0,
+                yawRate: att.yawSpeed ?? 0,
+                shownLat: ll.lat,
+                shownLon: ll.lon,
+                shownAlt: relAlt,
+                shownRoll: att.roll,
+                shownPitch: att.pitch,
+                shownYaw: rawYaw,
+              };
+              simSmooth.set(v.key, sm);
+            } else if (t.lastUpdate !== sm.lastUpdateWall) {
+              sm.lastUpdateWall = t.lastUpdate;
+              // Only reset position dead-reckoning clock when position actually changed
+              if (ll.lat !== sm.rawLat || ll.lon !== sm.rawLon || relAlt !== sm.rawAlt) {
+                sm.posSampleTime = now;
+                sm.rawLat = ll.lat;
+                sm.rawLon = ll.lon;
+                sm.rawAlt = relAlt;
+                sm.vN = vN;
+                sm.vE = vE;
+                sm.vD = vD;
+              }
+              if (att.roll !== sm.rawRoll || att.pitch !== sm.rawPitch || rawYaw !== sm.rawYaw) {
+                sm.attSampleTime = now;
+                sm.rawRoll = att.roll;
+                sm.rawPitch = att.pitch;
+                sm.rawYaw = rawYaw;
+                sm.rollRate = att.rollSpeed ?? 0;
+                sm.pitchRate = att.pitchSpeed ?? 0;
+                sm.yawRate = att.yawSpeed ?? 0;
+              }
+            }
+
+            // 60 FPS dead-reckoning + exponential smoothing (capped at 0.3s so stalls never snap back)
+            const dtPos = Math.min(0.3, Math.max(0, (now - sm.posSampleTime) / 1000));
+            const dtAtt = Math.min(0.25, Math.max(0, (now - sm.attSampleTime) / 1000));
+            const pred = predictPosition(
+              { lat: sm.rawLat, lon: sm.rawLon, altMsl: sm.rawAlt, agl: sm.rawAlt, vN: sm.vN, vE: sm.vE, vD: sm.vD },
+              dtPos,
+              M_PER_DEG_LAT,
+              metersPerDegLon(sm.rawLat),
+              0.3,
+            );
+            const jumpM = Math.hypot(
+              (pred.lat - sm.shownLat) * M_PER_DEG_LAT,
+              (pred.lon - sm.shownLon) * metersPerDegLon(sm.rawLat),
+            );
+            if (jumpM > 250) {
+              sm.shownLat = pred.lat;
+              sm.shownLon = pred.lon;
+              sm.shownAlt = pred.agl;
+            } else {
+              sm.shownLat += (pred.lat - sm.shownLat) * posAlpha;
+              sm.shownLon += (pred.lon - sm.shownLon) * posAlpha;
+              sm.shownAlt += (pred.agl - sm.shownAlt) * posAlpha;
+            }
+
+            const eRates = eulerRatesFromBody(sm.rawRoll, sm.rawPitch, {
+              p: sm.rollRate,
+              q: sm.pitchRate,
+              r: sm.yawRate,
+            });
+            const predRoll = predictAngle(sm.rawRoll, eRates.rollRate, dtAtt);
+            const predPitch = predictAngle(sm.rawPitch, eRates.pitchRate, dtAtt);
+            const predYaw = predictAngle(sm.rawYaw, eRates.yawRate, dtAtt);
+            sm.shownRoll = lerpAngle(sm.shownRoll, predRoll, attAlpha);
+            sm.shownPitch = lerpAngle(sm.shownPitch, predPitch, attAlpha);
+            sm.shownYaw = lerpAngle(sm.shownYaw, predYaw, attAlpha);
+
+            const north = (sm.shownLat - o.lat) * 111320;
+            const east = (sm.shownLon - o.lon) * 111320 * cosLat;
             const state: SimStateMessage = {
               type: 'state',
               id: v.key,
               home: { lat: o.lat, lng: o.lon, alt: 0, heading: 0 },
               timestamp: 0,
-              position: [north, east, -relAlt],
-              velocity: [t.position?.vx ?? 0, t.position?.vy ?? 0, t.position?.vz ?? 0],
+              position: [north, east, -sm.shownAlt],
+              velocity: [sm.vN, sm.vE, sm.vD],
               quaternion: [1, 0, 0, 0],
-              euler: { roll: att.roll * d2r, pitch: att.pitch * d2r, yaw: att.yaw * d2r },
+              euler: { roll: sm.shownRoll * d2r, pitch: sm.shownPitch * d2r, yaw: sm.shownYaw * d2r },
               batteryVoltage: t.battery && t.battery.voltage > 0 ? t.battery.voltage : undefined,
             };
             const isActive = v.key === activeKey;
@@ -497,6 +747,9 @@ export default function SimWorldView() {
             });
             if (isActive) activePrimary = state;
             if (!firstPrimary) firstPrimary = state;
+          }
+          for (const k of simSmooth.keys()) {
+            if (!seenKeys.has(k)) simSmooth.delete(k);
           }
         }
         primary = activePrimary ?? firstPrimary;
@@ -585,8 +838,19 @@ export default function SimWorldView() {
         if (out.length > 0) fences = out;
       }
 
+      scene.setHeadPose(
+        xrealHeadPoseRef.active ? xrealHeadPoseRef : null,
+        headTrackModeRef.current,
+      );
       scene.update({ vehicles: frames, obstacles, waypoints, fences, showDiagnostics: showXrayRef.current });
       scene.render();
+      fpsFrames++;
+      const fpsElapsed = now - fpsLastAt;
+      if (fpsElapsed >= 500) {
+        setRenderFps(Math.round((fpsFrames * 1000) / fpsElapsed));
+        fpsFrames = 0;
+        fpsLastAt = now;
+      }
 
       // Imagery follows the vehicle, not the launch point: the sharp inner ring
       // is 1.5 km across, so anchoring it at home leaves everything around a
@@ -602,7 +866,6 @@ export default function SimWorldView() {
       }
 
       // Throttled HUD sample from the primary vehicle.
-      const now = performance.now();
       if (now - lastHud > 100) {
         lastHud = now;
         setHud(primary);
@@ -624,6 +887,13 @@ export default function SimWorldView() {
   useEffect(() => {
     sceneRef.current?.setCameraMode(cameraMode);
   }, [cameraMode]);
+
+  // Push stereo 3D mode, inter-eye depth & 3DoF floating screen mode to the scene.
+  useEffect(() => {
+    sceneRef.current?.setStereoMode(stereoMode);
+    sceneRef.current?.setStereoEyeSep(eyeSepM);
+    sceneRef.current?.setFloatingScreen(floatingScreen);
+  }, [stereoMode, eyeSepM, floatingScreen]);
 
   useEffect(() => {
     spansRef.current = cameraMode === 'topdown' ? WIDE_RING_SPANS_M : SIM_DRAPE[quality].spans;
@@ -665,17 +935,14 @@ export default function SimWorldView() {
     });
   }, [customFramePath, activeVehicle, sitlModel, sitlVehicleType]);
 
-  // Reactive trigger that changes once a position fix exists (and as the vehicle
-  // moves), so the terrain effect can build as soon as the home origin is set.
-  const fixSignal = useTelemetryStore((s) =>
-    s.position.lat !== 0 || s.position.lon !== 0
-      ? `${Math.round(s.position.lat * 1000)},${Math.round(s.position.lon * 1000)}`
-      : '',
-  );
+  // Reactive trigger that flips true once a position fix exists (without
+  // re-firing on every 100 m of flight, which previously cancelled in-flight
+  // terrain DEM fetches while leaving terrainOriginRef latched).
+  const hasGeoOrigin = useTelemetryStore((s) => s.position.lat !== 0 || s.position.lon !== 0);
 
   // Synthetic-vision terrain: build the DEM mesh around the home origin (offset
   // so the home surface sits at y = 0, matching the NED vehicle frame), or clear
-  // it. Rebuilds only when toggled or the origin changes.
+  // it. Rebuilds only when toggled, quality changes, or the origin changes.
   useEffect(() => {
     const scene = sceneRef.current;
     if (!scene) return;
@@ -689,7 +956,7 @@ export default function SimWorldView() {
       }
       return;
     }
-    const origin = geoOriginRef.current;
+    const origin = geoOriginRef.current ?? flatLatLon();
     if (!origin) {
       // Nothing to anchor the DEM to: revert the toggle with a note instead of
       // silently arming it.
@@ -697,10 +964,11 @@ export default function SimWorldView() {
       setTerrainError('sim:worldView.terrainNeedsOrigin');
       return;
     }
-    const key = `${origin.lat.toFixed(4)},${origin.lon.toFixed(4)}`;
+    const key = `${origin.lat.toFixed(4)},${origin.lon.toFixed(4)},${quality}`;
     if (terrainOriginRef.current === key) return;
     terrainOriginRef.current = key;
     let cancelled = false;
+    let done = false;
     setTerrainPending(true);
     setTerrainError(null);
     void (async () => {
@@ -713,6 +981,7 @@ export default function SimWorldView() {
         const homeElev = sampleElevation(grid, origin.lat, origin.lon);
         sceneRef.current?.setTerrain(buildTerrainGeometry(grid), -homeElev);
         setSimGrid(grid);
+        done = true;
       } catch {
         if (!cancelled) {
           terrainOriginRef.current = null; // allow a later retry
@@ -725,18 +994,107 @@ export default function SimWorldView() {
     })();
     return () => {
       cancelled = true;
+      // If we aborted an in-flight load before it completed, clear the latch
+      // so the next effect run can retry cleanly (leaving completed terrain
+      // intact for the !showTerrain branch to dispose).
+      if (!done && terrainOriginRef.current === key) {
+        terrainOriginRef.current = null;
+        setTerrainPending(false);
+      }
     };
-  }, [showTerrain, fixSignal, quality, originRev]);
+  }, [showTerrain, hasGeoOrigin, quality, originRev]);
 
   const meshVersion = useSceneMeshStore((s) => s.version);
+  const [showSceneModels, setShowSceneModels] = useState(true);
+  const tiles3dMode = useCameraStore((s) => valid3dTilesMode(s.svt3dTilesMode));
+  const setSvt3dTilesMode = useCameraStore((s) => s.setSvt3dTilesMode);
+  const customTilesUrl = useCameraStore((s) => s.svtCustomTilesUrl);
+  const customTilesAttribution = useCameraStore((s) => s.svtCustomTilesAttribution);
+  const tiles3dHeightOffsetM = useCameraStore((s) => s.svt3dTilesHeightOffsetM);
+  const google3dTilesKey = useMapKeysStore((s) => s.google3dTilesKey);
+  const googleTilesActive = tiles3dMode === 'google' && google3dTilesKey.length > 0;
+  const customTilesActive = tiles3dMode === 'custom' && isValidCustomTilesUrl(customTilesUrl);
+  const any3dTilesActive = googleTilesActive || customTilesActive;
+  const [tiles3dState, setTiles3dState] = useState<Svt3dTilesState>({
+    status: 'idle',
+    hasVisibleTiles: false,
+    attribution: '',
+  });
+  const [geoidUndulationM, setGeoidUndulationM] = useState<number>(0);
+  const [renderFps, setRenderFps] = useState<number>(0);
+
   useEffect(() => {
     const scene = sceneRef.current;
     if (!scene) return;
-    const origin = geoOriginRef.current;
+    const origin = geoOriginRef.current ?? flatLatLon();
     const p = useTelemetryStore.getState().position;
     const homeElevMsl = p.lat !== 0 || p.lon !== 0 ? p.alt - p.relativeAlt : null;
-    scene.setMeshes(meshesFor('sim'), origin ? { origin, grid: showTerrain ? simGrid : null, homeElevMsl } : null);
-  }, [meshVersion, simGrid, showTerrain, fixSignal, originRev]);
+    scene.setMeshes(
+      showSceneModels ? meshesFor('sim') : [],
+      origin ? { origin, grid: showTerrain ? simGrid : null, homeElevMsl } : null,
+    );
+  }, [meshVersion, showSceneModels, showTerrain, hasGeoOrigin, originRev, simGrid]);
+
+  useEffect(() => {
+    const origin = geoOriginRef.current ?? flatLatLon();
+    if (!any3dTilesActive || !origin) return;
+    let cancelled = false;
+    const fn = window.electronAPI?.getGeoidUndulation;
+    if (fn) {
+      void fn(origin.lat, origin.lon)
+        .then((n) => {
+          if (!cancelled && Number.isFinite(n)) setGeoidUndulationM(n);
+        })
+        .catch(() => {});
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [any3dTilesActive, hasGeoOrigin, originRev]);
+
+  useEffect(() => {
+    const origin = geoOriginRef.current ?? flatLatLon();
+    const p = useTelemetryStore.getState().position;
+    const homeElevFromTel = p.lat !== 0 || p.lon !== 0 ? p.alt - p.relativeAlt : 0;
+    const homeElev = origin && simGrid ? sampleElevation(simGrid, origin.lat, origin.lon) : homeElevFromTel;
+    let config: Svt3dTilesSceneConfig | null = null;
+    if (googleTilesActive) {
+      config = {
+        mode: 'google',
+        apiKey: google3dTilesKey,
+        geoidUndulationM,
+        heightOffsetM: tiles3dHeightOffsetM,
+        quality,
+      };
+    } else if (customTilesActive) {
+      config = {
+        mode: 'custom',
+        customUrl: customTilesUrl,
+        customAttribution: customTilesAttribution,
+        geoidUndulationM,
+        heightOffsetM: tiles3dHeightOffsetM,
+        quality,
+      };
+    }
+    sceneRef.current?.setWorld3dTiles({
+      config,
+      origin,
+      homeElevMsl: homeElev,
+      onStateChange: (st) => setTiles3dState(st),
+    });
+  }, [
+    googleTilesActive,
+    customTilesActive,
+    google3dTilesKey,
+    customTilesUrl,
+    customTilesAttribution,
+    geoidUndulationM,
+    tiles3dHeightOffsetM,
+    quality,
+    hasGeoOrigin,
+    originRev,
+    simGrid,
+  ]);
 
   // Satellite drape over the sim terrain: same rings the synthetic-vision view
   // builds, centred on the sim's own origin (the world is local metres about
@@ -744,7 +1102,7 @@ export default function SimWorldView() {
   useEffect(() => {
     const scene = sceneRef.current;
     if (!scene) return;
-    if (!satellite || !showTerrain || !simGrid) {
+    if (!satellite || !showTerrain || !simGrid || any3dTilesActive) {
       scene.setDrape(null);
       return;
     }
@@ -774,7 +1132,7 @@ export default function SimWorldView() {
       }
     })();
     return () => { cancelled = true; };
-  }, [satellite, imagery, quality, simGrid, showTerrain, drapeCenter, cameraMode]);
+  }, [satellite, imagery, quality, simGrid, showTerrain, drapeCenter, cameraMode, any3dTilesActive]);
 
   // The revert note is transient: clear it after a few seconds.
   useEffect(() => {
@@ -894,7 +1252,17 @@ export default function SimWorldView() {
   const pending = !live && (isConnected || status === 'connecting');
 
   return (
-    <div ref={containerRef} className="relative h-full w-full bg-surface-base overflow-hidden">
+    <div
+      ref={containerRef}
+      className="relative h-full w-full bg-surface-base overflow-hidden"
+      onMouseMove={
+        arFullscreen
+          ? (e) => {
+              setArToolbarVisible(e.clientY < 72 || arMenuOpen);
+            }
+          : undefined
+      }
+    >
       <canvas
         ref={canvasRef}
         className="absolute inset-0 h-full w-full touch-none"
@@ -905,16 +1273,32 @@ export default function SimWorldView() {
         onWheel={onWheel}
       />
 
-      {/* FPV HUD overlay — the SAME green fighter HUD the telemetry Vision panel
-          uses (FighterHud), fed from the sampled sim `hud` state. Only in FPV/
-          Chase, where a forward view makes it meaningful; hidden in Orbit/Top.
-          Sits above the canvas but below the controls, and ignores pointer events. */}
-      {showHud && hud && (cameraMode === 'fpv' || cameraMode === 'chase') && (
-        <SimFighterHud hud={hud} />
+      {/* FPV HUD overlay — renders once in 2D, or duplicated cleanly into left &
+          right half-screens in SBS 3D stereo mode. Hidden in Floating Screen mode
+          so full-viewport DOM HUD does not detach from the anchored virtual screen. */}
+      {showHud && hud && !floatingScreen && (cameraMode === 'fpv' || cameraMode === 'chase') && (
+        stereoMode === 'off' ? (
+          <SimFighterHud hud={hud} />
+        ) : (
+          <>
+            <div className="pointer-events-none absolute inset-y-0 left-0 w-1/2 overflow-hidden">
+              <SimFighterHud hud={hud} />
+            </div>
+            <div className="pointer-events-none absolute inset-y-0 right-0 w-1/2 overflow-hidden">
+              <SimFighterHud hud={hud} />
+            </div>
+          </>
+        )
       )}
 
-      {/* Top-right controls: synthetic-vision terrain toggle + camera mode */}
-      <div className="absolute top-3 right-3 z-10 flex items-center gap-2">
+      {/* Top-right controls: synthetic-vision terrain toggle + Google 3D + AR Glasses + camera mode */}
+      <div
+        className={`absolute top-3 right-3 z-30 flex max-w-[75%] flex-wrap items-center justify-end gap-1.5 transition-opacity duration-200 ${
+          arFullscreen && !arToolbarVisible && !arMenuOpen
+            ? 'pointer-events-none opacity-0'
+            : 'opacity-100'
+        }`}
+      >
         <button
           onClick={() => setShowTerrain((v) => !v)}
           disabled={terrainPending}
@@ -939,6 +1323,7 @@ export default function SimWorldView() {
             <>
               <div className="fixed inset-0 z-30" onClick={() => setShowTerrainMenu(false)} />
               <div className="absolute right-0 top-9 z-40 w-52 rounded-lg border border-default bg-surface-solid p-1.5 shadow-xl">
+                <Svt3dTilesPicker onOpenSettings={() => setShowTerrainMenu(false)} />
                 <label className="flex cursor-pointer items-center gap-2 rounded px-1.5 py-1 text-[11px] text-content hover:bg-surface-raised">
                   <input
                     type="checkbox"
@@ -968,6 +1353,34 @@ export default function SimWorldView() {
             </>
           )}
         </div>
+        <button
+          onClick={() => {
+            if (tiles3dMode === 'google') {
+              setSvt3dTilesMode('off');
+            } else if (google3dTilesKey.length > 0) {
+              setSvt3dTilesMode('google');
+            } else {
+              useNavigationStore.getState().setView('settings', 'maps:svt-3d-tiles');
+            }
+          }}
+          data-tip={google3dTilesKey.length > 0 ? t('camera:panel.tiles3d.googleTip') : t('camera:panel.tiles3d.googleNeedsKey')}
+          className={`rounded-lg border border-subtle px-3 py-1.5 text-xs font-medium shadow-lg transition-colors ${
+            any3dTilesActive ? 'bg-sky-600 text-white' : 'bg-surface-raised text-content-secondary hover:text-content'
+          }`}
+        >
+          {/* i18n-exempt */}
+          Google 3D
+        </button>
+        <button
+          onClick={() => setShowSceneModels((v) => !v)}
+          data-tip="顯示 / 隱藏自訂 3D GLB 模型 (Toggle Custom 3D GLB Landmarks)" // i18n-exempt
+          className={`rounded-lg border border-subtle px-3 py-1.5 text-xs font-medium shadow-lg transition-colors ${
+            showSceneModels ? 'bg-emerald-600 text-white' : 'bg-surface-raised text-content-secondary hover:text-content'
+          }`}
+        >
+          {/* i18n-exempt */}
+          3D GLB
+        </button>
         <button
           onClick={() => setShowXray((v) => !v)}
           data-tip={t('sim:worldView.xrayTip')}
@@ -1012,6 +1425,44 @@ export default function SimWorldView() {
           {t('sim:worldView.hud')}
         </button>
         <SimStreamControl canvasRef={canvasRef} />
+        <SimArGlassesControl
+          arFullscreen={arFullscreen}
+          onEnsureFpv={() => setCameraMode('fpv')}
+          onExitFullscreen={() => void exitArFullscreen(true)}
+          onOpenChange={(isOpen) => {
+            setArMenuOpen(isOpen);
+            if (isOpen) setArToolbarVisible(true);
+          }}
+        />
+        {(xrealConnected || stereoMode !== 'off' || floatingScreen) && (
+          <button
+            type="button"
+            onClick={() => (floatingScreen ? recenterXreal() : toggleFixedView())}
+            data-tip={floatingScreen ? t('sim:worldView.ar.anchorForwardTip') : t('sim:worldView.ar.fixedViewTip')}
+            className={`rounded-lg border border-subtle px-2.5 py-1.5 text-xs font-medium shadow-lg transition-colors ${
+              floatingScreen
+                ? 'bg-sky-600 text-white'
+                : headTrackMode === 'fixed'
+                  ? 'bg-amber-600 text-white'
+                  : 'bg-surface-raised text-content-secondary hover:text-content'
+            }`}
+          >
+            {floatingScreen
+              ? t('sim:worldView.ar.anchorForward')
+              : headTrackMode === 'fixed'
+                ? t('sim:worldView.ar.fixedViewActive')
+                : t('sim:worldView.ar.fixedView')}
+          </button>
+        )}
+        {arFullscreen && (
+          <button
+            type="button"
+            onClick={() => void exitArFullscreen(true)}
+            className="rounded-lg border border-rose-500/40 bg-rose-600/85 px-2.5 py-1.5 text-xs font-medium text-white shadow-lg transition-colors hover:bg-rose-500"
+          >
+            {t('sim:worldView.ar.exitFullscreen')}
+          </button>
+        )}
         <div className="flex overflow-hidden rounded-lg border border-subtle shadow-lg">
           {CAMERA_MODES.map((m) => (
             <button
@@ -1037,6 +1488,38 @@ export default function SimWorldView() {
         </div>
       )}
 
+      {any3dTilesActive && tiles3dState.status === 'error' && (
+        <div className="absolute top-14 right-3 z-20 flex items-center gap-2 rounded-lg border border-amber-500/40 bg-slate-900/90 px-3 py-1.5 text-xs text-amber-200 shadow-xl backdrop-blur-md">
+          <span>{tiles3dState.errorMessage || t('camera:svt.tiles3dUnavailable')}</span>
+          <button
+            type="button"
+            onClick={() => useNavigationStore.getState().setView('settings', 'maps:svt-3d-tiles')}
+            className="rounded bg-sky-600 px-2 py-0.5 text-[11px] font-medium text-white hover:bg-sky-500"
+          >
+            {t('camera:panel.tiles3d.configure')}
+          </button>
+          <button
+            type="button"
+            onClick={() => setSvt3dTilesMode('off')}
+            className="text-[11px] text-white/60 hover:text-white"
+          >
+            ✕
+          </button>
+        </div>
+      )}
+
+      {/* 3D scenery FPS counter in uncluttered bottom-left corner */}
+      <div
+        className={`pointer-events-none absolute left-3 z-20 select-none rounded border border-subtle bg-black/60 px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums backdrop-blur-sm ${
+          showXray && hud?.diagnostics ? 'bottom-10' : 'bottom-3'
+        } ${
+          renderFps >= 45 ? 'text-emerald-300' : renderFps >= 25 ? 'text-amber-300' : 'text-rose-400'
+        }`}
+      >
+        {/* i18n-exempt: FPS diagnostic counter */}
+        3D {renderFps} FPS
+      </div>
+
       {/* X-ray force-arrow legend: a single compact row (dot + label per force),
           not a card, so it reads at a glance without covering the view. Tucked
           in the bottom-left corner, clear of every other overlay. */}
@@ -1050,46 +1533,53 @@ export default function SimWorldView() {
         </div>
       )}
 
-      {/* Connection status pill */}
-      <div className="absolute top-3 left-3 z-10">
-        <div
-          className={`flex items-center gap-2 px-3 py-1.5 rounded-full text-xs font-medium border ${
-            live
-              ? 'bg-green-500/10 text-green-400 border-green-500/30'
-              : pending
-                ? 'bg-amber-500/10 text-amber-400 border-amber-500/30'
-                : 'bg-surface-raised text-content-secondary border-subtle'
-          }`}
-        >
+      {/* Connection status pill (hidden in AR fullscreen unless toolbar visible) */}
+      {!arFullscreen && (
+        <div className="absolute top-3 left-3 z-10">
           <div
-            className={`w-2 h-2 rounded-full ${
+            className={`flex items-center gap-2 px-3 py-1.5 rounded-full text-xs font-medium border ${
               live
-                ? 'bg-green-400'
+                ? 'bg-green-500/10 text-green-400 border-green-500/30'
                 : pending
-                  ? 'bg-amber-400 animate-pulse'
-                  : 'bg-zinc-500'
+                  ? 'bg-amber-500/10 text-amber-400 border-amber-500/30'
+                  : 'bg-surface-raised text-content-secondary border-subtle'
             }`}
-          />
-          {pillLabel}
+          >
+            <div
+              className={`w-2 h-2 rounded-full ${
+                live
+                  ? 'bg-green-400'
+                  : pending
+                    ? 'bg-amber-400 animate-pulse'
+                    : 'bg-zinc-500'
+              }`}
+            />
+            {pillLabel}
+          </div>
         </div>
-      </div>
+      )}
 
-      {/* Fleet vehicle picker (multi-vehicle only) — tap a chip to follow + command it. */}
-      <FleetPicker />
+      {/* Non-AR panels hidden in AR fullscreen so SBS stereo output stays unobstructed */}
+      {!arFullscreen && (
+        <>
+          {/* Fleet vehicle picker (multi-vehicle only) — tap a chip to follow + command it. */}
+          <FleetPicker />
 
-      {/* Fleet ops (multi-vehicle only) — synchronized takeoff + formations over the engine. */}
-      <FleetOpsPanel />
+          {/* Fleet ops (multi-vehicle only) — synchronized takeoff + formations over the engine. */}
+          <FleetOpsPanel />
 
-      {/* Test Conditions bench: motor faults, payload, wind, GPS/nav, sensors.
-          Adapts to the active physics (engine live-control vs built-in SIM_*). */}
-      <SimTestPanel />
+          {/* Test Conditions bench: motor faults, payload, wind, GPS/nav, sensors.
+              Adapts to the active physics (engine live-control vs built-in SIM_*). */}
+          <SimTestPanel />
 
-      {/* Obstacle authoring + fence-hack */}
-      <ObstaclePanel />
+          {/* Obstacle authoring + fence-hack */}
+          <ObstaclePanel />
+        </>
+      )}
 
-      {/* Bottom-centre: telemetry HUD for the selected vehicle. Wrapper ignores
-          pointer events so the canvas stays draggable around the tiles. */}
-      <div className="absolute bottom-3 inset-x-0 z-10 flex flex-col items-center gap-2 px-3 pointer-events-none">
+      {/* Bottom-centre: telemetry HUD for the selected vehicle (hidden in AR fullscreen). */}
+      {!arFullscreen && (
+        <div className="absolute bottom-3 inset-x-0 z-10 flex flex-col items-center gap-2 px-3 pointer-events-none">
         {hud && (
           <div className="flex items-end gap-2 flex-wrap justify-center pointer-events-auto">
             <HudTile label={t('sim:worldView.tile.alt')} value={altitude.toFixed(1)} unit="m" tip={t('sim:worldView.tile.altTip')} />
@@ -1150,14 +1640,12 @@ export default function SimWorldView() {
             )}
           </div>
         )}
-      </div>
+        </div>
+      )}
 
-      {/* Flight controls for the SELECTED vehicle — the exact telemetry-screen
-          control panel (class-aware modes, per-class takeoff, mission, squad +
-          orchestrator routing), so commanding behaves identically here. Draggable
-          (same magnet-snap-and-remember mechanics as the fleet radar), defaults to
-          the lower right on first show. */}
-      {(isConnected || activeVehicleKey !== null) && <DraggableFlightControlPanel />}
+      {/* Flight controls for the SELECTED vehicle (hidden in AR fullscreen so
+          ROG Ally's 7" touchscreen acts as GCS while XREAL displays pure 3D FPV). */}
+      {!arFullscreen && (isConnected || activeVehicleKey !== null) && <DraggableFlightControlPanel />}
 
       {/* Empty state when there's no vehicle to show */}
       {!hud && (
@@ -1322,7 +1810,7 @@ function FleetOpsPanel() {
   if (vehicles.length < 2) return null;
 
   return (
-    <div className="absolute top-3 left-1/2 -translate-x-1/2 z-20 w-64 bg-surface-overlay backdrop-blur-sm border border-subtle rounded-xl shadow-xl text-content overflow-hidden">
+    <div className="absolute top-14 left-3 z-20 w-64 bg-surface-overlay backdrop-blur-sm border border-subtle rounded-xl shadow-xl text-content overflow-hidden">
       <button
         onClick={() => setCollapsed((c) => !c)}
         className="w-full flex items-center justify-between px-3 py-2 text-[11px] font-semibold uppercase tracking-wide text-content-secondary hover:text-content transition-colors"

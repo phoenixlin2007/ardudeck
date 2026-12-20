@@ -51,7 +51,24 @@ export function useDetachedSubscriptions(): void {
     // active selection the roster reports — the change broadcast only covers
     // future changes, so a window opening after a selection (e.g. a popped-out
     // Vision panel) would otherwise never learn the current active vehicle.
-    void api.listVehicles?.().then((v) => useActiveVehicleStore.getState().hydrate(v)).catch(() => {});
+    void Promise.all([
+      api.listVehicles?.().catch(() => []) ?? Promise.resolve([]),
+      api.getTelemetrySnapshot?.().catch(() => ({})) ?? Promise.resolve({}),
+    ]).then(([vehicles, snapshot]) => {
+      if (Array.isArray(vehicles) && vehicles.length > 0) {
+        useActiveVehicleStore.getState().hydrate(vehicles);
+      }
+      if (snapshot && typeof snapshot === 'object') {
+        const activeKey = useActiveVehicleStore.getState().activeVehicleKey;
+        const fleet = useFleetTelemetryStore.getState();
+        for (const [vehicleKey, batch] of Object.entries(snapshot)) {
+          fleet.applyBatch(vehicleKey, batch);
+          if (vehicleKey === '__primary__' || activeKey === null || vehicleKey === activeKey) {
+            updateBatch(batch);
+          }
+        }
+      }
+    });
 
     const cleanups: Array<() => void> = [];
 

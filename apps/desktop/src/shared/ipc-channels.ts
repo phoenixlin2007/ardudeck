@@ -1186,6 +1186,24 @@ export const IPC_CHANNELS = {
   USER_MODELS_CHANGED: 'user-models:changed',
   SCENE_MESHES_CHANGED: 'scene-meshes:changed',
   TERRAIN_UPLINK_STATUS: 'terrain-uplink:status',
+
+  // Touch Mission LAN companion server (iPad / tablet Wi-Fi bridge)
+  TOUCH_LAN_GET_STATUS: 'touch-lan:get-status',
+  TOUCH_LAN_START: 'touch-lan:start',
+  TOUCH_LAN_STOP: 'touch-lan:stop',
+  TOUCH_LAN_STATUS: 'touch-lan:status',
+  TOUCH_LAN_PUSH_STATE: 'touch-lan:push-state',
+  TOUCH_LAN_PUSH_RESULT: 'touch-lan:push-result',
+  TOUCH_LAN_COMMAND: 'touch-lan:command',
+
+  // XREAL AR glasses: external display discovery, AR fullscreen pop-out, OpenTrack UDP fallback
+  DISPLAY_LIST: 'display:list',
+  WINDOW_OPEN_AR_DISPLAY: 'window:open-ar-display',
+  XREAL_OPENTRACK_START: 'xreal:opentrack-start',
+  XREAL_OPENTRACK_STOP: 'xreal:opentrack-stop',
+  XREAL_HEAD_POSE: 'xreal:head-pose',
+  /** Renderer → main: hydrate last known telemetry snapshot per vehicle for late-opening detached windows. */
+  TELEMETRY_GET_SNAPSHOT: 'telemetry:get-snapshot',
 } as const;
 
 export type IpcChannels = typeof IPC_CHANNELS[keyof typeof IPC_CHANNELS];

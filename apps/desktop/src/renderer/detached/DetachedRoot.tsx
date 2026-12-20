@@ -85,9 +85,10 @@ export function DetachedRoot(): JSX.Element {
   }
 
   const Component = def.Component;
+  const hideChrome = query.props.arFullscreen === true;
   return (
     <div className="h-screen w-screen overflow-hidden bg-surface-base text-content flex flex-col">
-      <DetachedChrome title={query.title} />
+      {!hideChrome && <DetachedChrome title={query.title} />}
       <div className="flex-1 min-h-0">
         <Component {...query.props} />
       </div>

@@ -22,6 +22,8 @@ import type {
 } from '../shared/window-types.js';
 import { IPC_CHANNELS, type RemoteDeckLayout } from '../shared/ipc-channels.js';
 import { remoteDeckServer, getPhoneLayout, setPhoneLayout } from './remote-deck/remote-deck-server.js';
+import type { ArDisplayInfo, OpenArDisplayRequest, OpenArDisplayResult } from '../shared/xreal-types.js';
+import { isLikelyArDisplayLabel, pickArDisplay } from '../shared/ar-display-select.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -94,18 +96,26 @@ export function getMainWindow(): BrowserWindow | null {
   return mainWindow;
 }
 
+/** True only when a BrowserWindow's renderer mainFrame is alive and ready to receive IPC. */
+function isWindowSendable(win: BrowserWindow | null | undefined): win is BrowserWindow {
+  if (!win || win.isDestroyed()) return false;
+  const wc = win.webContents;
+  if (!wc || wc.isDestroyed() || wc.isCrashed() || wc.isLoadingMainFrame()) return false;
+  return true;
+}
+
 /**
  * Get all live windows (main + detached + dockview popouts). Used by
  * safeSend/broadcast to push IPC events to every window at once.
  */
 export function getAllWindows(): BrowserWindow[] {
   const out: BrowserWindow[] = [];
-  if (mainWindow && !mainWindow.isDestroyed()) out.push(mainWindow);
+  if (isWindowSendable(mainWindow)) out.push(mainWindow);
   for (const reg of detached.values()) {
-    if (!reg.win.isDestroyed() && !reg.win.webContents.isDestroyed()) out.push(reg.win);
+    if (isWindowSendable(reg.win)) out.push(reg.win);
   }
   for (const win of secondaryWindows) {
-    if (!win.isDestroyed() && !win.webContents.isDestroyed()) out.push(win);
+    if (isWindowSendable(win)) out.push(win);
   }
   return out;
 }
@@ -248,6 +258,20 @@ export function openDetachedWindow(req: OpenDetachedRequest): string {
 
   win.on('ready-to-show', () => win.show());
 
+  win.webContents.on('render-process-gone', (_event, details) => {
+    console.error(`[WindowManager] Detached window "${id}" renderer exited: reason=${details.reason} exitCode=${details.exitCode}`);
+    const isCurrent = detached.get(id)?.win === win;
+    if (isCurrent) detached.delete(id);
+    if (!win.isDestroyed()) win.destroy();
+    if (isCurrent && isWindowSendable(mainWindow)) {
+      mainWindow.webContents.send(IPC_CHANNELS.WINDOW_DETACHED_CLOSED, id);
+    }
+  });
+
+  win.webContents.on('did-fail-load', (_event, errorCode, errorDesc) => {
+    console.error(`[WindowManager] Detached window "${id}" failed to load (${errorCode}): ${errorDesc}`);
+  });
+
   const reg: RegisteredWindow = {
     id,
     componentId: req.componentId,
@@ -280,15 +304,19 @@ export function openDetachedWindow(req: OpenDetachedRequest): string {
   win.once('ready-to-show', persist);
 
   win.on('closed', () => {
-    detached.delete(id);
-    const list = workspaceStore.get('detachedWindows', []);
-    workspaceStore.set('detachedWindows', list.filter((w) => w.id !== id));
-    if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
-      mainWindow.webContents.send(IPC_CHANNELS.WINDOW_DETACHED_CLOSED, id);
+    // Only evict if this window is still the active entry for `id` (prevents a
+    // closing normal window from deleting a freshly spawned AR fullscreen window).
+    if (detached.get(id)?.win === win) {
+      detached.delete(id);
+      const list = workspaceStore.get('detachedWindows', []);
+      workspaceStore.set('detachedWindows', list.filter((w) => w.id !== id));
+      if (isWindowSendable(mainWindow)) {
+        mainWindow.webContents.send(IPC_CHANNELS.WINDOW_DETACHED_CLOSED, id);
+      }
     }
   });
 
-  if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
+  if (isWindowSendable(mainWindow)) {
     const info: DetachedWindowInfo = {
       id,
       componentId: req.componentId,
@@ -303,9 +331,189 @@ export function openDetachedWindow(req: OpenDetachedRequest): string {
   return id;
 }
 
+export function listDisplays(): ArDisplayInfo[] {
+  const primaryId = screen.getPrimaryDisplay().id;
+  return screen.getAllDisplays().map((d, idx) => {
+    const scale = d.scaleFactor || 1;
+    const physW = Math.round(d.bounds.width * scale);
+    const physH = Math.round(d.bounds.height * scale);
+    const aspect = physW / Math.max(1, physH);
+    const label = d.label || `Display ${idx + 1}`;
+    // XREAL Full-SBS is 3840x1080 (32:9, aspect ~3.56). Checking physical pixels
+    // handles macOS HiDPI scaling (e.g. 1920x540 @ 2x) while aspect >= 3.2 avoids
+    // misclassifying standard 16:9 4K monitors (3840x2160).
+    const isLikelyArSbs = physW >= 3840 && physH >= 1080 && aspect >= 3.2;
+    const isLikelyArBrand = isLikelyArDisplayLabel(label);
+    return {
+      id: d.id,
+      label,
+      bounds: { x: d.bounds.x, y: d.bounds.y, width: d.bounds.width, height: d.bounds.height },
+      scaleFactor: scale,
+      isPrimary: d.id === primaryId,
+      isLikelyArSbs,
+      isLikelyArBrand,
+    };
+  });
+}
+
+/**
+ * Open (or relaunch) the 3D Sim World window fullscreen on an external AR
+ * display (e.g. XREAL Air 2 Pro in 3840x1080 Full-SBS or 1920x1080 2D mode).
+ *
+ * Not persisted into workspaceStore.detachedWindows so unplugging the glasses
+ * never leaves an orphaned fullscreen window on next app launch.
+ */
+export function openArDisplayWindow(req: OpenArDisplayRequest = {}): OpenArDisplayResult {
+  const displays = listDisplays();
+  const target = pickArDisplay(displays, { displayId: req.displayId }) ?? displays[0]!;
+
+  // Close any existing detached sim-world so we don't run two heavy WebGL scenes.
+  // Delete from map BEFORE closing so its async 'closed' event cannot delete the new window.
+  const id = buildWindowId('sim-world');
+  const existing = detached.get(id);
+  if (existing) {
+    detached.delete(id);
+    if (!existing.win.isDestroyed()) {
+      existing.win.close();
+    }
+  }
+
+  const preload = preloadPath();
+  const win = new BrowserWindow({
+    x: target.bounds.x,
+    y: target.bounds.y,
+    width: target.bounds.width,
+    height: target.bounds.height,
+    minWidth: 320,
+    minHeight: 240,
+    show: false,
+    frame: false,
+    autoHideMenuBar: true,
+    title: req.title ?? 'ArduDeck 3D AR FPV',
+    backgroundColor: '#000000',
+    webPreferences: {
+      preload,
+      sandbox: false,
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  });
+
+  const props: Record<string, unknown> = {
+    arFullscreen: true,
+    initialCameraMode: req.cameraMode ?? 'fpv',
+    initialStereoMode: req.stereoMode ?? (target.isLikelyArSbs ? 'sbs-full' : 'sbs-half'),
+    ...(req.headSource && req.headSource !== 'off' ? { initialHeadSource: req.headSource } : {}),
+  };
+
+  const params = new URLSearchParams();
+  params.set('detached', '1');
+  params.set('componentId', 'sim-world');
+  params.set('title', req.title ?? 'ArduDeck 3D AR FPV');
+  params.set('props', JSON.stringify(props));
+
+  loadRendererRoute(win, params);
+
+  win.once('ready-to-show', () => {
+    if (win.isDestroyed()) return;
+    win.setBounds(target.bounds);
+    win.show();
+    // On macOS, simple fullscreen avoids Mission Control Spaces animation and
+    // keeps the primary MacBook screen active for GCS even when "Displays have
+    // separate Spaces" is turned off.
+    if (process.platform === 'darwin') {
+      win.setSimpleFullScreen(true);
+    } else {
+      win.setFullScreen(true);
+    }
+  });
+
+  win.webContents.on('render-process-gone', (_event, details) => {
+    console.error(`[WindowManager] AR window "${id}" renderer exited: reason=${details.reason} exitCode=${details.exitCode}`);
+    const isCurrent = detached.get(id)?.win === win;
+    if (isCurrent) detached.delete(id);
+    if (!win.isDestroyed()) win.destroy();
+    if (isCurrent && isWindowSendable(mainWindow)) {
+      mainWindow.webContents.send(IPC_CHANNELS.WINDOW_DETACHED_CLOSED, id);
+    }
+  });
+
+  const reg: RegisteredWindow = {
+    id,
+    componentId: 'sim-world',
+    title: req.title ?? 'ArduDeck 3D AR FPV',
+    props,
+    win,
+  };
+  detached.set(id, reg);
+
+  let trackedDisplayId = target.id;
+  const trackedDisplayLabel = target.label;
+
+  const syncArBounds = () => {
+    if (win.isDestroyed()) return;
+    const all = listDisplays();
+    const matched = pickArDisplay(all, {
+      displayId: trackedDisplayId,
+      displayLabel: trackedDisplayLabel,
+    });
+    if (!matched) return;
+    trackedDisplayId = matched.id;
+    win.setBounds(matched.bounds);
+    if (process.platform === 'darwin') {
+      win.setSimpleFullScreen(true);
+    } else if (!win.isFullScreen()) {
+      win.setFullScreen(true);
+    }
+  };
+
+  const onDisplayMetricsChanged = (_event: Electron.Event, display: Electron.Display) => {
+    if (win.isDestroyed()) return;
+    const all = listDisplays();
+    const targetStillExists = all.some((d) => d.id === trackedDisplayId);
+    if (
+      display.id === trackedDisplayId ||
+      !targetStillExists ||
+      isLikelyArDisplayLabel(display.label)
+    ) {
+      syncArBounds();
+    }
+  };
+  screen.on('display-metrics-changed', onDisplayMetricsChanged);
+  screen.on('display-added', syncArBounds);
+
+  win.on('closed', () => {
+    screen.removeListener('display-metrics-changed', onDisplayMetricsChanged);
+    screen.removeListener('display-added', syncArBounds);
+    if (detached.get(id)?.win === win) {
+      detached.delete(id);
+      if (isWindowSendable(mainWindow)) {
+        mainWindow.webContents.send(IPC_CHANNELS.WINDOW_DETACHED_CLOSED, id);
+      }
+    }
+  });
+
+  if (isWindowSendable(mainWindow)) {
+    mainWindow.webContents.send(IPC_CHANNELS.WINDOW_DETACHED_OPENED, {
+      id,
+      componentId: 'sim-world',
+      title: reg.title,
+      bounds: target.bounds,
+      props,
+    } satisfies DetachedWindowInfo);
+  }
+
+  return { windowId: id, display: target };
+}
+
 export function closeDetachedWindow(id: string): void {
   const reg = detached.get(id);
-  if (reg && !reg.win.isDestroyed()) reg.win.close();
+  if (reg && !reg.win.isDestroyed()) {
+    if (process.platform === 'darwin' && reg.win.isSimpleFullScreen()) {
+      reg.win.setSimpleFullScreen(false);
+    }
+    reg.win.close();
+  }
 }
 
 export function listDetachedWindows(): DetachedWindowInfo[] {
@@ -483,5 +691,13 @@ export function setupWindowManagerIpc(): void {
     const win = BrowserWindow.fromWebContents(event.sender);
     if (!win || win.isDestroyed()) return false;
     return win.isAlwaysOnTop();
+  });
+
+  // External AR display discovery & fullscreen launch (XREAL Air 2 Pro)
+  ipcMain.handle(IPC_CHANNELS.DISPLAY_LIST, async () => {
+    return listDisplays();
+  });
+  ipcMain.handle(IPC_CHANNELS.WINDOW_OPEN_AR_DISPLAY, async (_, req?: OpenArDisplayRequest) => {
+    return openArDisplayWindow(req);
   });
 }

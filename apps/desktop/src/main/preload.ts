@@ -27,6 +27,8 @@ import type { TrafficBatch, TrafficConfig, TrafficSource, ViewportBbox } from '.
 import type { NtripConfig, NtripStatus, NtripSourcetableResult } from '../shared/ntrip-types.js';
 import type { SystemInfo, NetworkInfo, MetricsData, ProcessInfo, LogEntry, FileEntry, ServiceInfo, ServiceAction, ContainerInfo, ContainerAction, ExtensionInfo, MeshInfo } from '@ardudeck/companion-types';
 import type { CargoDetail, InstalledModule, ModuleProgress, PublicCargo, UpdateAvailable } from '../shared/module-types.js';
+import type { TouchLanCommand, TouchLanHostState, TouchLanResult, TouchLanStatus } from '../shared/touch-lan-types.js';
+import type { ArDisplayInfo, OpenArDisplayRequest, OpenArDisplayResult, XrealOpenTrackPose, XrealOpenTrackStatus } from '../shared/xreal-types.js';
 import type { AppProgress, HangarApp, InstalledApp } from '../shared/app-types.js';
 import type { ParamChange, ParamCheckpoint } from '../shared/param-history-types.js';
 import type { AttitudeData, PositionData, GpsData, BatteryData, VfrHudData, WindData, FlightState, RcChannelsData } from '../shared/telemetry-types.js';
@@ -3357,6 +3359,45 @@ const api = {
   // Procedural frame generator (ardudeck-frame crate)
   generateFrameBlueprint: (req: FrameBlueprintRequest): Promise<FrameBlueprintResult> =>
     ipcRenderer.invoke(IPC_CHANNELS.FRAME_GENERATE_BLUEPRINT, req),
+
+  // Touch Mission LAN companion server (iPad / tablet Wi-Fi bridge)
+  touchLanGetStatus: (): Promise<TouchLanStatus> =>
+    ipcRenderer.invoke(IPC_CHANNELS.TOUCH_LAN_GET_STATUS),
+  touchLanStart: (port?: number): Promise<TouchLanStatus> =>
+    ipcRenderer.invoke(IPC_CHANNELS.TOUCH_LAN_START, port),
+  touchLanStop: (): Promise<TouchLanStatus> =>
+    ipcRenderer.invoke(IPC_CHANNELS.TOUCH_LAN_STOP),
+  onTouchLanStatus: (callback: (status: TouchLanStatus) => void): (() => void) => {
+    const handler = (_: unknown, status: TouchLanStatus) => callback(status);
+    ipcRenderer.on(IPC_CHANNELS.TOUCH_LAN_STATUS, handler);
+    return () => ipcRenderer.removeListener(IPC_CHANNELS.TOUCH_LAN_STATUS, handler);
+  },
+  touchLanPushState: (state: TouchLanHostState): void =>
+    ipcRenderer.send(IPC_CHANNELS.TOUCH_LAN_PUSH_STATE, state),
+  touchLanPushResult: (result: TouchLanResult): void =>
+    ipcRenderer.send(IPC_CHANNELS.TOUCH_LAN_PUSH_RESULT, result),
+  onTouchLanCommand: (callback: (cmd: TouchLanCommand) => void): (() => void) => {
+    const handler = (_: unknown, cmd: TouchLanCommand) => callback(cmd);
+    ipcRenderer.on(IPC_CHANNELS.TOUCH_LAN_COMMAND, handler);
+    return () => ipcRenderer.removeListener(IPC_CHANNELS.TOUCH_LAN_COMMAND, handler);
+  },
+
+  // XREAL AR glasses: external displays, AR fullscreen launch, OpenTrack UDP
+  listDisplays: (): Promise<ArDisplayInfo[]> =>
+    ipcRenderer.invoke(IPC_CHANNELS.DISPLAY_LIST),
+  openArDisplay: (req?: OpenArDisplayRequest): Promise<OpenArDisplayResult> =>
+    ipcRenderer.invoke(IPC_CHANNELS.WINDOW_OPEN_AR_DISPLAY, req),
+  xrealOpenTrackStart: (port?: number): Promise<XrealOpenTrackStatus> =>
+    ipcRenderer.invoke(IPC_CHANNELS.XREAL_OPENTRACK_START, port),
+  xrealOpenTrackStop: (): Promise<XrealOpenTrackStatus> =>
+    ipcRenderer.invoke(IPC_CHANNELS.XREAL_OPENTRACK_STOP),
+  onXrealHeadPose: (callback: (pose: XrealOpenTrackPose) => void): (() => void) => {
+    const handler = (_: unknown, pose: XrealOpenTrackPose) => callback(pose);
+    ipcRenderer.on(IPC_CHANNELS.XREAL_HEAD_POSE, handler);
+    return () => ipcRenderer.removeListener(IPC_CHANNELS.XREAL_HEAD_POSE, handler);
+  },
+  getTelemetrySnapshot: (): Promise<Record<string, TelemetryBatch>> =>
+    ipcRenderer.invoke(IPC_CHANNELS.TELEMETRY_GET_SNAPSHOT),
 };
 
 // Expose to renderer

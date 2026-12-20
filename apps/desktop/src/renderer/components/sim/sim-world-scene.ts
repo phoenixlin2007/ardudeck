@@ -25,14 +25,28 @@ import { type ModelKey, FALLBACK_MODEL, CLASS_MODEL, modelKeyForClass } from './
 import type { SimDiagnostics, SimLoad } from '../../stores/sim-state-store';
 import { createWaypointSymbology } from '../camera/hud3d/waypoint-symbology';
 import { attachDrape } from '../camera/svt/drape-material';
+import {
+  createSvt3dTilesLayer,
+  type Svt3dTilesLayer,
+  type Svt3dTilesSceneConfig,
+  type Svt3dTilesState,
+} from '../camera/svt/svt-3d-tiles';
 import type { DrapeRing } from '../camera/svt/svt-satellite';
-import { buildTemplateFromBlueprint } from './sim-frame-builder';
-import type { FrameBlueprintProfile } from '../../../shared/ipc-channels';
-import type { SceneMeshEntry } from '../../../shared/tile-source-types';
 import { type ElevationGrid, lonLatToLocal, sampleElevation, M_PER_DEG_LAT } from '../camera/svt/svt-terrain';
+import type { SceneMeshEntry } from '../../../shared/tile-source-types';
 import { initGltfDecoders } from '../../three/gltf-cache';
 import { createSceneModelSet, type SceneModelHandle } from '../../three/scene-model-set';
 import type { GroundAt } from '../../three/scene-model-placement';
+import { buildTemplateFromBlueprint } from './sim-frame-builder';
+import type { FrameBlueprintProfile } from '../../../shared/ipc-channels';
+import type { SimHeadTrackMode, SimStereoMode } from '../../../shared/xreal-types';
+import {
+  computeFpvHeadTrackedQuaternion,
+  computeStereoAspect,
+  computeStereoPixelRatio,
+} from './sim-stereo';
+
+export type { SimHeadTrackMode, SimStereoMode };
 
 /** The real-build context used to generate frames: the active launched SITL
     custom frame (for disc area / mass / motor count) and the selected vehicle
@@ -158,20 +172,38 @@ export interface SimMeshFrame {
 
 export interface SimWorldScene {
   resize: (width: number, height: number) => void;
-  /** Scene models; entries not listed are removed. */
-  setMeshes: (entries: SceneMeshEntry[], frame: SimMeshFrame | null) => void;
   update: (data: SimWorldUpdate) => void;
   render: () => void;
   setCameraMode: (mode: SimCameraMode) => void;
+  /** Configure Stereoscopic 3D Side-by-Side rendering (off / sbs-full 3840x1080 / sbs-half). */
+  setStereoMode: (mode: SimStereoMode) => void;
+  /** Set inter-eye separation in metres (0.064 real IPD up to 1.5m hyper-stereo). */
+  setStereoEyeSep: (eyeSepM: number) => void;
+  /** Feed current 3DoF AR glasses relative head quaternion (null disables head-look). */
+  setHeadPose: (
+    quat: { x: number; y: number; z: number; w: number } | null,
+    mode: SimHeadTrackMode,
+  ) => void;
+  /** Toggle 3DoF spatial floating screen (decouples IMU from FPV and pins a 16:9 virtual screen in space). */
+  setFloatingScreen: (enabled: boolean) => void;
   /**
    * Show real synthetic-vision terrain in place of the flat ground, or clear it
    * (pass null). `yOffset` shifts the (MSL-referenced) mesh so the home surface
    * sits at y = 0, matching the NED vehicle frame.
    */
   setTerrain: (geometry: THREE.BufferGeometry | null, yOffset?: number) => void;
+  /** Scene models (cargo, local landmarks, and user 3D models); entries not listed are removed. */
+  setMeshes: (entries: SceneMeshEntry[], frame: SimMeshFrame | null) => void;
   /** Drape satellite imagery over the terrain; null returns to the elevation
       ramp. Same rings the synthetic-vision view builds. */
   setDrape: (rings: DrapeRing[] | null) => void;
+  /** Enable/disable and configure world-scale 3D Tiles (Google Photorealistic / custom OGC). */
+  setWorld3dTiles: (opts: {
+    config: Svt3dTilesSceneConfig | null;
+    origin?: { lat: number; lon: number } | null;
+    homeElevMsl?: number;
+    onStateChange?: (state: Svt3dTilesState) => void;
+  }) => void;
   /** Show/hide the reference grid (spatial-perception aid, over flat ground and
       SVT terrain alike). Default on. */
   setGrid: (on: boolean) => void;
@@ -428,8 +460,13 @@ export function createSimWorldScene(canvas: HTMLCanvasElement): SimWorldScene {
     grid.visible = on;
   }
 
-  // ─── Scene models (cargo and user 3D models) ─────────────────────────────
+  // ─── Scene models (cargo, local landmarks, and user 3D models) ───────────
   let meshFrame: SimMeshFrame | null = null;
+  let worldTiles: Svt3dTilesLayer | null = null;
+  let worldTilesSourceKey = '';
+  let worldTilesHasVisible = false;
+  let worldTilesStateCb: ((state: Svt3dTilesState) => void) | undefined;
+
   const placeModel = (h: SceneModelHandle) => {
     const f = meshFrame;
     if (!f || !h.loaded) {
@@ -454,7 +491,7 @@ export function createSimWorldScene(canvas: HTMLCanvasElement): SimWorldScene {
     }
     const altMsl = models.place(h, groundAt);
     h.holder.position.set(x, homeElev == null ? 0 : altMsl - homeElev, z);
-    h.holder.visible = true;
+    h.holder.visible = !worldTilesHasVisible;
   };
   const models = createSceneModelSet({ parent: scene, onLoaded: placeModel, onChange: () => {} });
   const modelBuffer = new THREE.Vector2();
@@ -464,6 +501,25 @@ export function createSimWorldScene(canvas: HTMLCanvasElement): SimWorldScene {
   const terrainMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 1, metalness: 0 });
   const drape = attachDrape(terrainMat);
   let terrainMesh: THREE.Mesh | null = null;
+  let terrainBaseYOffset = 0;
+
+  const syncSimGroundWith3dTiles = () => {
+    const has3d = worldTilesHasVisible;
+    if (terrainMesh) {
+      terrainMesh.position.y = terrainBaseYOffset + (has3d ? -28 : 0);
+      ground.visible = false;
+      (scene.fog as THREE.Fog).far = 7000;
+    } else if (has3d) {
+      ground.visible = false;
+      (scene.fog as THREE.Fog).far = 7000;
+    } else {
+      ground.visible = true;
+      (scene.fog as THREE.Fog).far = DEFAULT_FOG_FAR;
+    }
+    for (const h of models.handles()) {
+      if (h.loaded && meshFrame) h.holder.visible = !has3d;
+    }
+  };
 
   function setTerrain(geometry: THREE.BufferGeometry | null, yOffset = 0): void {
     if (terrainMesh) {
@@ -471,20 +527,21 @@ export function createSimWorldScene(canvas: HTMLCanvasElement): SimWorldScene {
       terrainMesh.geometry.dispose();
       terrainMesh = null;
     }
+    terrainBaseYOffset = yOffset;
     if (geometry) {
       terrainMesh = new THREE.Mesh(geometry, terrainMat);
       terrainMesh.frustumCulled = false;
-      terrainMesh.position.y = yOffset;
+      terrainMesh.position.y = yOffset + (worldTilesHasVisible ? -28 : 0);
       scene.add(terrainMesh);
-      ground.visible = false;
-      // The reference grid stays (it drapes the home plane over the terrain);
-      // its visibility is owned by setGrid, not the terrain toggle.
-      (scene.fog as THREE.Fog).far = 7000; // see across real terrain, not 2.6 km
-    } else {
-      ground.visible = true;
-      (scene.fog as THREE.Fog).far = DEFAULT_FOG_FAR;
     }
+    syncSimGroundWith3dTiles();
     grid.visible = gridEnabled;
+  }
+
+  function setMeshes(entries: SceneMeshEntry[], frame: SimMeshFrame | null): void {
+    meshFrame = frame;
+    models.setEntries(entries);
+    for (const h of models.handles()) placeModel(h);
   }
 
   // Concentric range rings + home pad at the origin. Rings are labelled with
@@ -1279,16 +1336,123 @@ export function createSimWorldScene(canvas: HTMLCanvasElement): SimWorldScene {
       camera.position.copy(p).addScaledVector(tmpForward, -18).add(tmp.set(0, 7, 0));
       camera.lookAt(p.x, p.y + 2, p.z);
     } else {
-      // FPV: rigid nose-cam. Adopt the vehicle's FULL orientation (yaw + pitch +
-      // ROLL) so the view banks with the aircraft, instead of a yaw-only lookAt
-      // (which stayed level). A light slerp damps attitude jitter. Offsets use
-      // the vehicle's OWN body axes (forward = local -Z, up = local +Y) so the
-      // camera stays glued just ahead of the nose through the roll.
-      camera.quaternion.slerp(v.group.quaternion, 0.4);
+      // FPV: nose-cam. When AR head tracking is active (and not in Floating Screen
+      // mode where the IMU anchors the virtual screen in space instead), compose
+      // vehicle attitude with relative head quaternion.
+      if (!floatingScreen && headPoseActive && headTrackMode !== 'fixed') {
+        computeFpvHeadTrackedQuaternion(
+          v.group.quaternion,
+          v.group.rotation.y,
+          headPoseQuat,
+          headTrackMode,
+          tmpTargetQuat,
+        );
+        camera.quaternion.slerp(tmpTargetQuat, 0.75);
+      } else {
+        camera.quaternion.slerp(v.group.quaternion, 0.4);
+      }
       tmpForward.set(0, 0, -1).applyQuaternion(v.group.quaternion);
       tmp.set(0, 1, 0).applyQuaternion(v.group.quaternion);
       camera.position.copy(p).addScaledVector(tmpForward, 1.5).addScaledVector(tmp, 0.6);
     }
+  }
+
+  // Stereoscopic 3D (XREAL Air 2 Pro Full-SBS 3840x1080 & Half-SBS) + 3DoF head pose state
+  const stereoCamera = new THREE.StereoCamera();
+  stereoCamera.eyeSep = 0.25;
+  let stereoMode: SimStereoMode = 'off';
+  let simViewportWidth = 1;
+  let simViewportHeight = 720;
+  let google3dActive = false;
+  let headPoseActive = false;
+  let headTrackMode: SimHeadTrackMode = 'horizon-lock';
+  let floatingScreen = false;
+  const headPoseQuat = { x: 0, y: 0, z: 0, w: 1 };
+  const tmpTargetQuat = new THREE.Quaternion();
+
+  // 3DoF Spatial Floating Screen resources (lazily allocated on first use):
+  // Pass 1 renders the fixed FPV scene into `floatingTarget`;
+  // Pass 2 renders a 16:9 virtual screen anchored in pure-black (optically
+  // transparent on XREAL Birdbath OLED) 3D space, viewed by `floatingCamera`
+  // driven 1:1 by the glasses' IMU.
+  let floatingTarget: THREE.WebGLRenderTarget | null = null;
+  let floatingScene: THREE.Scene | null = null;
+  let floatingCamera: THREE.PerspectiveCamera | null = null;
+  let floatingScreenGeom: THREE.PlaneGeometry | null = null;
+  let floatingScreenMat: THREE.MeshBasicMaterial | null = null;
+  let floatingBorderGeom: THREE.EdgesGeometry | null = null;
+  let floatingBorderMat: THREE.LineBasicMaterial | null = null;
+
+  function ensureFloatingResources(): void {
+    const dpr = renderer.getPixelRatio();
+    const targetW = Math.max(320, Math.min(1920, Math.round(simViewportWidth * dpr)));
+    const targetH = Math.max(180, Math.min(1080, Math.round(simViewportHeight * dpr)));
+
+    if (!floatingTarget) {
+      floatingTarget = new THREE.WebGLRenderTarget(targetW, targetH, {
+        minFilter: THREE.LinearFilter,
+        magFilter: THREE.LinearFilter,
+        format: THREE.RGBAFormat,
+        depthBuffer: true,
+        stencilBuffer: false,
+      });
+      floatingTarget.texture.colorSpace = THREE.SRGBColorSpace;
+    } else if (floatingTarget.width !== targetW || floatingTarget.height !== targetH) {
+      floatingTarget.setSize(targetW, targetH);
+    }
+
+    if (!floatingScene) {
+      floatingScene = new THREE.Scene();
+      floatingScene.background = new THREE.Color(0x000000);
+
+      // 26 deg vFOV matches XREAL Air 2 Pro's real ~46 deg diagonal optical FOV
+      // so 1 deg of physical head rotation = 1 deg of virtual screen motion.
+      floatingCamera = new THREE.PerspectiveCamera(
+        26,
+        simViewportWidth / Math.max(1, simViewportHeight),
+        0.1,
+        20,
+      );
+
+      floatingScreenGeom = new THREE.PlaneGeometry(1.6, 0.9);
+      floatingScreenMat = new THREE.MeshBasicMaterial({
+        map: floatingTarget.texture,
+        toneMapped: false,
+      });
+      const screenMesh = new THREE.Mesh(floatingScreenGeom, floatingScreenMat);
+      screenMesh.position.set(0, 0, -2.4);
+      floatingScene.add(screenMesh);
+
+      floatingBorderGeom = new THREE.EdgesGeometry(floatingScreenGeom);
+      floatingBorderMat = new THREE.LineBasicMaterial({
+        color: 0x38bdf8,
+        transparent: true,
+        opacity: 0.45,
+      });
+      const borderLines = new THREE.LineSegments(floatingBorderGeom, floatingBorderMat);
+      borderLines.position.set(0, 0, -2.399);
+      floatingScene.add(borderLines);
+    }
+
+    if (floatingCamera) {
+      const nextAspect = simViewportWidth / Math.max(1, simViewportHeight);
+      if (Math.abs(floatingCamera.aspect - nextAspect) > 1e-4) {
+        floatingCamera.aspect = nextAspect;
+        floatingCamera.updateProjectionMatrix();
+      }
+    }
+  }
+
+  function syncStereoProjection(): void {
+    const dpr = computeStereoPixelRatio(
+      window.devicePixelRatio,
+      stereoMode,
+      google3dActive,
+      simViewportWidth,
+    );
+    renderer.setPixelRatio(dpr);
+    camera.aspect = computeStereoAspect(simViewportWidth, simViewportHeight, stereoMode);
+    camera.updateProjectionMatrix();
   }
 
   const posVec = new THREE.Vector3();
@@ -1301,13 +1465,72 @@ export function createSimWorldScene(canvas: HTMLCanvasElement): SimWorldScene {
 
   return {
     resize(width: number, height: number) {
+      simViewportWidth = Math.max(1, width);
+      simViewportHeight = Math.max(1, height);
       renderer.setSize(width, height, false);
-      camera.aspect = width / Math.max(1, height);
-      camera.updateProjectionMatrix();
+      syncStereoProjection();
     },
 
     setDrape(rings: DrapeRing[] | null) {
       drape.setDrape(rings, renderer);
+    },
+
+    setWorld3dTiles(opts) {
+      worldTilesStateCb = opts.onStateChange;
+      const config = opts.config;
+      google3dActive = config !== null;
+      syncStereoProjection();
+      const nextKey = config
+        ? `${config.mode}|${config.apiKey ?? ''}|${config.customUrl ?? ''}|${config.customAttribution ?? ''}`
+        : '';
+      if (!config) {
+        if (worldTiles) {
+          scene.remove(worldTiles.object);
+          worldTiles.dispose();
+          worldTiles = null;
+        }
+        worldTilesSourceKey = '';
+        worldTilesHasVisible = false;
+        syncSimGroundWith3dTiles();
+        worldTilesStateCb?.({ status: 'idle', hasVisibleTiles: false, attribution: '' });
+        return;
+      }
+      if (nextKey !== worldTilesSourceKey) {
+        if (worldTiles) {
+          scene.remove(worldTiles.object);
+          worldTiles.dispose();
+          worldTiles = null;
+        }
+        worldTilesSourceKey = nextKey;
+        worldTilesHasVisible = false;
+        worldTiles = createSvt3dTilesLayer(
+          { ...config, maxAnisotropy: renderer.capabilities.getMaxAnisotropy() },
+          {
+            onChange: () => {
+              syncSimGroundWith3dTiles();
+            },
+            onStateChange: (st) => {
+              worldTilesHasVisible = st.hasVisibleTiles;
+              syncSimGroundWith3dTiles();
+              worldTilesStateCb?.(st);
+            },
+          },
+        );
+        scene.add(worldTiles.object);
+      } else if (worldTiles) {
+        worldTiles.setQuality(config.quality);
+      }
+      if (worldTiles && opts.origin && (opts.origin.lat !== 0 || opts.origin.lon !== 0)) {
+        const homeElev = opts.homeElevMsl ?? -terrainBaseYOffset;
+        // SimWorld y = 0 sits at homeElev MSL, so subtract homeElev from the MSL height offset.
+        worldTiles.setAnchor(
+          opts.origin.lat,
+          opts.origin.lon,
+          config.geoidUndulationM,
+          config.heightOffsetM - homeElev,
+        );
+      }
+      syncSimGroundWith3dTiles();
     },
 
     update(data: SimWorldUpdate) {
@@ -1486,6 +1709,10 @@ export function createSimWorldScene(canvas: HTMLCanvasElement): SimWorldScene {
         }
       }
       updateCamera();
+      camera.updateMatrixWorld();
+      renderer.getDrawingBufferSize(modelBuffer);
+      models.update(camera, modelBuffer.x, modelBuffer.y);
+      worldTiles?.update(camera, modelBuffer.x, modelBuffer.y);
       // Labels: scale with camera distance (approx constant screen size, so they
       // neither stack into an unreadable pile up close nor shrink to dots far
       // out), plus a small per-vehicle stagger separating co-located labels.
@@ -1496,23 +1723,94 @@ export function createSimWorldScene(canvas: HTMLCanvasElement): SimWorldScene {
         v.labelSprite.scale.set(s, s * 0.5, 1);
         v.labelSprite.position.y = v.labelBaseY + v.labelIndex * s * 0.28;
       }
-      camera.updateMatrixWorld();
-      renderer.getDrawingBufferSize(modelBuffer);
-      models.update(camera, modelBuffer.x, modelBuffer.y);
-      renderer.render(scene, camera);
-    },
+      if (floatingScreen) {
+        ensureFloatingResources();
+        if (floatingTarget && floatingScene && floatingCamera) {
+          // Pass 1: render fixed FPV/sim scene into 16:9 offscreen texture
+          const prevAspect = camera.aspect;
+          const screenAspect = 16 / 9;
+          if (Math.abs(prevAspect - screenAspect) > 1e-4) {
+            camera.aspect = screenAspect;
+            camera.updateProjectionMatrix();
+          }
+          renderer.setRenderTarget(floatingTarget);
+          renderer.render(scene, camera);
+          renderer.setRenderTarget(null);
 
-    setMeshes(entries: SceneMeshEntry[], frame: SimMeshFrame | null) {
-      meshFrame = frame;
-      models.setEntries(entries);
-      for (const h of models.handles()) placeModel(h);
+          // Pass 2: render 3DoF spatial floating screen onto pure-black background
+          if (headPoseActive) {
+            floatingCamera.quaternion
+              .set(headPoseQuat.x, headPoseQuat.y, headPoseQuat.z, headPoseQuat.w)
+              .normalize();
+          } else {
+            floatingCamera.quaternion.identity();
+          }
+          renderer.render(floatingScene, floatingCamera);
+        }
+      } else if (stereoMode === 'off') {
+        renderer.render(scene, camera);
+      } else {
+        const w = simViewportWidth;
+        const h = simViewportHeight;
+        const halfW = Math.floor(w * 0.5);
+        camera.updateMatrixWorld();
+        // camera.aspect is already the per-eye aspect ratio (16:9 for both
+        // 3840x1080 Full-SBS and 1920x1080 Half-SBS), so StereoCamera.aspect = 1.
+        stereoCamera.aspect = 1.0;
+        stereoCamera.update(camera);
+
+        renderer.setScissorTest(true);
+        renderer.setScissor(0, 0, halfW, h);
+        renderer.setViewport(0, 0, halfW, h);
+        renderer.render(scene, stereoCamera.cameraL);
+
+        renderer.setScissor(halfW, 0, w - halfW, h);
+        renderer.setViewport(halfW, 0, w - halfW, h);
+        renderer.render(scene, stereoCamera.cameraR);
+
+        renderer.setScissorTest(false);
+        renderer.setViewport(0, 0, w, h);
+      }
     },
 
     setCameraMode(mode: SimCameraMode) {
       cameraMode = mode;
     },
 
+    setStereoMode(mode: SimStereoMode) {
+      if (stereoMode === mode) return;
+      stereoMode = mode;
+      syncStereoProjection();
+    },
+
+    setStereoEyeSep(eyeSepM: number) {
+      stereoCamera.eyeSep = Math.max(0.06, Math.min(1.5, eyeSepM));
+    },
+
+    setHeadPose(quat, mode) {
+      headTrackMode = mode;
+      if (quat) {
+        headPoseActive = true;
+        headPoseQuat.x = quat.x;
+        headPoseQuat.y = quat.y;
+        headPoseQuat.z = quat.z;
+        headPoseQuat.w = quat.w;
+      } else {
+        headPoseActive = false;
+      }
+    },
+
+    setFloatingScreen(enabled: boolean) {
+      if (floatingScreen === enabled) return;
+      floatingScreen = enabled;
+      if (!enabled) {
+        syncStereoProjection();
+      }
+    },
+
     setTerrain,
+
+    setMeshes,
 
     setGrid,
 
@@ -1570,6 +1868,11 @@ export function createSimWorldScene(canvas: HTMLCanvasElement): SimWorldScene {
 
     dispose() {
       models.dispose();
+      if (worldTiles) {
+        scene.remove(worldTiles.object);
+        worldTiles.dispose();
+        worldTiles = null;
+      }
       if (terrainMesh) terrainMesh.geometry.dispose();
       drape.dispose();
       terrainMat.dispose();
@@ -1607,6 +1910,11 @@ export function createSimWorldScene(canvas: HTMLCanvasElement): SimWorldScene {
       ringGroup.traverse((o) => {
         if (o instanceof THREE.Line) o.geometry.dispose();
       });
+      floatingTarget?.dispose();
+      floatingScreenGeom?.dispose();
+      floatingScreenMat?.dispose();
+      floatingBorderGeom?.dispose();
+      floatingBorderMat?.dispose();
       renderer.dispose();
     },
   };

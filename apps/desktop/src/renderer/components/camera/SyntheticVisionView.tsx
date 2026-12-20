@@ -22,6 +22,7 @@ import { useConnectionStore } from '../../stores/connection-store';
 import { getVehicleClass } from '../../../shared/telemetry-types';
 import { useFleetTelemetryStore } from '../../stores/fleet-telemetry-store';
 import { useCameraStore } from '../../stores/camera-store';
+import { useIsDetached } from '../../stores/workspace-store';
 import { useMapKeysStore } from '../../stores/map-keys-store';
 import { CameraOverlays } from './CameraOverlays';
 import { createSvtScene, type SvtScene, type SvtPose } from './svt/svt-scene';
@@ -336,8 +337,20 @@ export function SyntheticVisionView({ vehicle, isPrimary, osd, onActivate, strea
   });
   const [geoidUndulationM, setGeoidUndulationM] = useState(0);
   const [renderFps, setRenderFps] = useState(0);
-  const googleTilesActive = tiles3dMode === 'google' && google3dTilesKey.length > 0;
-  const customTilesActive = tiles3dMode === 'custom' && isValidCustomTilesUrl(customTilesUrl);
+  // Pause main-window 3D rendering & free 3D Tiles VRAM while detached 3D Sim World / AR window is open.
+  const simWorldOpen = useIsDetached('sim-world');
+  const pausedBySimWorld = simWorldOpen && !streamSlot;
+  const pausedBySimWorldRef = useRef(pausedBySimWorld);
+  pausedBySimWorldRef.current = pausedBySimWorld;
+  useEffect(() => {
+    if (!pausedBySimWorld) {
+      dirtyRef.current = true;
+    } else {
+      setRenderFps(0);
+    }
+  }, [pausedBySimWorld]);
+  const googleTilesActive = tiles3dMode === 'google' && google3dTilesKey.length > 0 && !pausedBySimWorld;
+  const customTilesActive = tiles3dMode === 'custom' && isValidCustomTilesUrl(customTilesUrl) && !pausedBySimWorld;
   const any3dTilesActive = googleTilesActive || customTilesActive;
   useEffect(() => {
     sceneRef.current?.setBuildingStyle({ roofImagery, facades });
@@ -611,6 +624,10 @@ export function SyntheticVisionView({ vehicle, isPrimary, osd, onActivate, strea
     let fpsFrames = 0;
     let fpsLastAt = performance.now();
     const loop = () => {
+      if (pausedBySimWorldRef.current) {
+        raf = requestAnimationFrame(loop);
+        return;
+      }
       const now = performance.now();
       const posBuf = posBufRef.current;
       const attBuf = attBufRef.current;

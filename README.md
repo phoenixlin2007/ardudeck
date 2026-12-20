@@ -247,6 +247,77 @@ Install, plug in your flight controller via USB (or point ArduDeck at your telem
 >
 > **Auto-updates:** Windows and Linux update in-app with one click. On macOS, ArduDeck notifies you about new versions and opens the release page for manual download until the app is code-signed.
 
+### Steam Deck & Handheld Touch Deployment (GCS + RC Transmitter)
+
+For **Steam Deck** (SteamOS / Linux) and **ROG Ally** (Windows), ArduDeck treats the handheld as an integrated **Touch GCS + DJI-style RC Transmitter**:
+- **GCS Operation (Touchscreen + Trackpad)**: All map planning, waypoints, 3D collision checks, and mission uploads use the **touchscreen** (and Steam Deck's trackpad if desired). Joysticks are never bound to map panning or cursor UI.
+- **RC Flight Control (Dual Joysticks — DJI Style)**: Physical left/right sticks are dedicated to flying the aircraft. Open **Touch Nav → `RC`** (top bar) or the **Joystick** panel / SITL **Pseudo Transmitter** card, pick your device (**`Xbox / ROG Ally`** or **`Steam Deck / Steam Controller`**), and switch between **Mode 2 (美國手)** or **Mode 1 (日本手)** — stick axes, throttle direction, deadband (`0.05–0.06`), and expo (`0.25`) apply automatically.
+
+| Stick Mode | Left Stick (左搖桿) | Right Stick (右搖桿) |
+|---|---|---|
+| **Mode 2 (美國手 / DJI Default)** | Throttle ↑↓ · Yaw ←→ (上推油門增、下拉油門減) | Pitch ↑↓ · Roll ←→ (上推前進、下推後退) |
+| **Mode 1 (日本手)** | Pitch ↑↓ · Yaw ←→ | Throttle ↑↓ · Roll ←→ |
+
+1. **Install & Launch (Steam Deck Desktop Mode)**:
+   ```bash
+   mkdir -p ~/Applications && cd ~/Applications
+   chmod +x ArduDeck-*.AppImage
+   ./ArduDeck-*.AppImage
+   ```
+   - If SteamOS reports a `SUID sandbox` or namespace permission error, launch with `--no-sandbox`:
+     ```bash
+     ./ArduDeck-*.AppImage --no-sandbox
+     ```
+   - If the AppImage does not launch directly due to FUSE, extract and run it:
+     ```bash
+     ./ArduDeck-*.AppImage --appimage-extract
+     ./squashfs-root/ardudeck --no-sandbox
+     ```
+
+2. **ROG Ally (Windows) Setup Steps**:
+   - **Switch Control Mode to Gamepad**: Press the left-side **Armoury Crate / Command Center** button and set **Control Mode** explicitly to **Gamepad Mode** (do not leave it on *Desktop* or *Auto*, or sticks will act as mouse/arrow keys).
+   - **Select Preset in ArduDeck**: Open **Touch Nav → `RC`** (or the **Joystick** panel), select **`Xbox / ROG Ally`**, and choose **Mode 2 (美國手)** or **Mode 1 (日本手)**.
+   - **GCS Operation**: Use the touchscreen directly for map gestures, tapping/drawing waypoints, 3D Check, and Slide-to-Upload.
+   - **Live Vehicle Handover Note**: Handheld gimbals self-center at `1500 µs`. Before taking RC control in non-altitude-hold modes (e.g., *Stabilize*), pull the throttle stick all the way down (or set Throttle Safe-At to **Centre** when flying in *AltHold* / *Loiter*).
+
+3. **Steam Deck / Steam Controller (SteamOS / Linux) Setup Steps**:
+   - **Option A — Desktop Mode (Recommended: Native Multi-Touch + Gamepad Sticks + Trackpad)**:
+     1. Launch ArduDeck in **Desktop Mode** so two-finger pinch/rotate gestures on the touchscreen work natively.
+     2. **Hold the top-right `≡` (Menu / Start) button for 2–3 seconds** until the Deck beeps to switch Steam Input to the **Gamepad Action Set** — both thumbsticks immediately stream standard controller axes to ArduDeck as your RC transmitter while the touchscreen remains full multi-touch.
+     3. Whenever you want to click small standard-UI controls with the **right trackpad**, hold **`STEAM` + right trackpad** to move the mouse cursor and press **`R2`** to click (or hold `≡` again to toggle back to Desktop mouse mode).
+   - **Option B — Game Mode (Added as Non-Steam Game)**:
+     - In Steam Controller Settings for ArduDeck, choose the **Gamepad with Mouse Trackpad** template, ensure the **Touchscreen** is set to **Native Touchscreen**, keep left/right sticks mapped as standard gamepad sticks for RC flight, and use the **right trackpad + R2** as an optional mouse for GCS controls.
+   - **Steam Controller**: Connect via USB/dongle/Bluetooth with Steam Input active (or Linux raw `hid-steam`), then select **`Steam Deck / Steam Controller`** in ArduDeck (both W3C `standard` and Linux raw 6+ axis `evdev` right-stick offsets are handled automatically).
+   - **USB Serial / Flight Controller Permissions**: SteamOS (`deck` user) may need `uucp` group access for `/dev/ttyACM*` / `/dev/ttyUSB*`:
+     ```bash
+     sudo usermod -aG uucp deck
+     ```
+     Log out / reboot (or replug USB) after running this once.
+   - **Screen Space & Touch UI**: At `1280×800`, click **Touch Nav** in the left rail (or press `F11` for fullscreen) for a mobile-style layout.
+   - **Firmware Compatibility**: Freehand drawing defaults to standard `NAV_WAYPOINT`; `Spline` waypoints are restricted to ArduCopter (Plane, VTOL, Rover, PX4, and iNav automatically use straight waypoints). Clear any previously saved `Spline` mission items before uploading to non-Copter autopilots.
+
+4. **XREAL Air 2 Pro AR Glasses (Cross-Platform 3DoF Head-Tracked 3D FPV + `3840×1080` Full-SBS)**:
+   - **Supported Platforms**: Works across **Windows (ROG Ally)**, **macOS (Apple Silicon & Intel)**, and **Linux (Steam Deck)** via Electron WebHID (`VID 0x3318`), OpenTrack UDP (`:4242`), and Three.js `StereoCamera` rendering — no native driver swaps required.
+   - **Dual-Screen Workflow (Windows / macOS / Linux)**:
+     1. Plug XREAL Air 2 Pro into a USB-C DisplayPort Alt Mode port and set OS Display Settings to **Extend** (keep your ROG Ally / MacBook / Steam Deck screen on the GCS).
+     2. Switch the glasses into **`3840×1080` Full-SBS 3D** mode either by **holding the Brightness `+` button on the glasses for 2 seconds** (until the display resets to `3840×1080`), or via the in-app **AR → Glasses Display Mode (`3D 60Hz` / `3D 72Hz`)** button once connected over WebHID.
+     3. In ArduDeck's **3D Sim World**, click **`AR` (AR Glasses)** in the top-right toolbar:
+        - Click **Connect XREAL Air 2 Pro (WebHID)** (or **Listen OpenTrack UDP `:4242`** as a fallback with Phoenix Head Tracker / OpenTrack). Keep the glasses still for ~0.5 s during auto gyro-bias calibration.
+        - Click **Project to AR Glasses (Fullscreen)** to launch a clean, borderless fullscreen `FPV` + `Full-SBS` (`3840×1080`) 3D window directly onto the XREAL display while the main screen stays on the GCS.
+   - **Platform-Specific Notes**:
+     - **macOS**: Quit **Nebula for Mac** completely before connecting via WebHID (Nebula holds exclusive access to the USB HID interfaces). ArduDeck automatically detects macOS HiDPI scaling on `3840×1080` and uses Simple Fullscreen so your MacBook's main screen stays usable for GCS.
+     - **Linux / Steam Deck**: Grant non-root WebHID access to XREAL `/dev/hidraw*` once, then replug the glasses:
+       ```bash
+       echo 'SUBSYSTEM=="hidraw", ATTRS{idVendor}=="3318", MODE="0666"' | sudo tee /etc/udev/rules.d/70-xreal.rules
+       sudo udevadm control --reload-rules && sudo udevadm trigger
+       ```
+   - **Controls & Comfort Tips**:
+     - Press **`R`** at any time to recenter the 3DoF forward view; press **`Esc`** to exit AR fullscreen (moving the mouse to the top edge reveals the toolbar).
+     - **Horizon Lock** (default) stabilizes aircraft roll/pitch for low-nausea gimbal-style head-look; switch to **Full Bank** for full cockpit roll/pitch immersion.
+     - Adjust **Stereo Depth (Eye Sep)** (`0.06 m` true IPD up to `1.50 m` hyper-stereo, default `0.25 m`) to tune outdoor terrain depth perception. Enabling **HUD** renders a synchronized dual-eye Fighter HUD with zero double-vision.
+
+---
+
 ---
 
 ## Supported Vehicles & Firmware

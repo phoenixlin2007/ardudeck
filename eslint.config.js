@@ -26,6 +26,6 @@ export default [
     },
   },
   {
-    ignores: ['**/dist/**', '**/out/**', '**/release/**', '**/node_modules/**', 'inav-configurator/**', 'betaflight-configurator/**', 'MissionPlanner-ref/**'],
+    ignores: ['**/dist/**', '**/out/**', '**/release/**', '**/node_modules/**', 'inav-configurator/**', 'betaflight-configurator/**', 'MissionPlanner-ref/**', 'apps/desktop/src/main/doom/whd/**'],
   },
 ];
