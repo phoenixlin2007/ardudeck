@@ -284,7 +284,8 @@ export function createSvtScene(canvas: HTMLCanvasElement, opts: SvtSceneOptions 
     const g = grid;
     const { x, z } = lonLatToLocal(g, h.entry.origin.lat, h.entry.origin.lng);
     h.holder.position.set(x, models.place(h, (lat, lng) => sampleElevation(g, lat, lng)), z);
-    h.holder.visible = true;
+    const hideLocalLandmark = worldTilesConfig?.mode === 'google' && h.entry.slug === 'local-landmarks';
+    h.holder.visible = !hideLocalLandmark;
   };
   const models = createSceneModelSet({
     parent: scene,
@@ -321,9 +322,15 @@ export function createSvtScene(canvas: HTMLCanvasElement, opts: SvtSceneOptions 
   const syncLayerVisibility = () => {
     const hideBaseTerrain = worldTilesConfig?.mode === 'google' && worldTilesHasVisible;
     const hideOsmBuildings = worldTilesConfig !== null && (worldTilesConfig.mode === 'google' || worldTilesHasVisible);
+    const hideLocalLandmarks = worldTilesConfig?.mode === 'google';
     if (terrainMesh) terrainMesh.visible = !hideBaseTerrain;
     if (terrainGrid) terrainGrid.visible = !hideBaseTerrain;
     if (buildingsMesh) buildingsMesh.visible = !hideOsmBuildings;
+    for (const h of models.handles()) {
+      if (h.loaded && grid) {
+        h.holder.visible = !(hideLocalLandmarks && h.entry.slug === 'local-landmarks');
+      }
+    }
     fog.near = worldTilesHasVisible ? TILES_FOG_START : FOG_START;
     fog.far = worldTilesHasVisible ? TILES_FOG_END : FOG_END;
     // Cap Retina pixelRatio at 1.25 while 3D Tiles are active to keep fill-rate light.

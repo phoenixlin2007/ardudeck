@@ -163,7 +163,7 @@ function attachSharedGoogleSession(plugin: GoogleCloudAuthPlugin, apiKey: string
       const resOrJson = await origFetchData(url, options);
       if (resOrJson instanceof Response) {
         if (!resOrJson.ok) {
-          throw new Error(`Google 3D Tiles HTTP ${resOrJson.status}`);
+          throw new Error(`Google 3D Tiles HTTP ${resOrJson.status}`); // i18n-exempt
         }
         return null;
       }

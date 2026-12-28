@@ -392,9 +392,13 @@ interface SettingsStore {
   gcsSysid: number;
   setGcsSysid: (sysid: number) => void;
 
-  // AI Analysis
+  // AI Analysis & Assistant
   aiProvider: 'claude' | 'openai' | 'gemini' | null;
   setAiProvider: (provider: 'claude' | 'openai' | 'gemini' | null) => void;
+  geminiModel: string;
+  setGeminiModel: (model: string) => void;
+  geminiThinkingLevel: 'default' | 'minimal' | 'low' | 'medium' | 'high';
+  setGeminiThinkingLevel: (level: 'default' | 'minimal' | 'low' | 'medium' | 'high') => void;
   aiWarningDismissed: boolean;
   setAiWarningDismissed: (dismissed: boolean) => void;
 
@@ -961,6 +965,14 @@ export const useSettingsStore = create<SettingsStore>()(
   setAiProvider: (provider) => {
     set({ aiProvider: provider });
   },
+  geminiModel: 'gemini-4-neon',
+  setGeminiModel: (model) => {
+    set({ geminiModel: model.trim() || 'gemini-4-neon' });
+  },
+  geminiThinkingLevel: 'default',
+  setGeminiThinkingLevel: (level) => {
+    set({ geminiThinkingLevel: level });
+  },
   aiWarningDismissed: false,
   setAiWarningDismissed: (dismissed) => {
     set({ aiWarningDismissed: dismissed });
@@ -1144,6 +1156,16 @@ export const useSettingsStore = create<SettingsStore>()(
             ? Math.min(255, Math.max(1, Math.round(settingsRecord.gcsSysid)))
             : 255,
           aiProvider: (settingsRecord.aiProvider as 'claude' | 'openai' | 'gemini' | null) ?? null,
+          geminiModel:
+            typeof settingsRecord.geminiModel === 'string' && settingsRecord.geminiModel.trim()
+              ? settingsRecord.geminiModel.trim()
+              : 'gemini-4-neon',
+          geminiThinkingLevel:
+            (['default', 'minimal', 'low', 'medium', 'high'] as const).includes(
+              settingsRecord.geminiThinkingLevel as 'default' | 'minimal' | 'low' | 'medium' | 'high',
+            )
+              ? (settingsRecord.geminiThinkingLevel as 'default' | 'minimal' | 'low' | 'medium' | 'high')
+              : 'default',
           aiWarningDismissed: !!settingsRecord.aiWarningDismissed,
           surveyPresets: (settings.surveyPresets ?? []) as PersistedSurveyPreset[],
           lastSurveyPresetId: settings.lastSurveyPresetId ?? null,
@@ -1208,6 +1230,8 @@ export const useSettingsStore = create<SettingsStore>()(
         showDebugLogs: state.showDebugLogs,
         gcsSysid: state.gcsSysid,
         aiProvider: state.aiProvider,
+        geminiModel: state.geminiModel,
+        geminiThinkingLevel: state.geminiThinkingLevel,
         aiWarningDismissed: state.aiWarningDismissed,
         surveyPresets: state.surveyPresets,
         ...(state.lastSurveyPresetId ? { lastSurveyPresetId: state.lastSurveyPresetId } : {}),
@@ -1552,6 +1576,8 @@ useSettingsStore.subscribe(
     showDebugLogs: state.showDebugLogs,
     gcsSysid: state.gcsSysid,
     aiProvider: state.aiProvider,
+    geminiModel: state.geminiModel,
+    geminiThinkingLevel: state.geminiThinkingLevel,
     aiWarningDismissed: state.aiWarningDismissed,
     surveyPresets: state.surveyPresets,
     mapGuides: state.mapGuides,

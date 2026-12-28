@@ -4,7 +4,9 @@ import { useSettingsStore } from '../../stores/settings-store';
 import { useNavigationStore } from '../../stores/navigation-store';
 import { useConnectionStore } from '../../stores/connection-store';
 import { useParameterStore } from '../../stores/parameter-store';
-import { runClaudeLogChat } from './log-ai-tools';
+import { CLAUDE_LOG_TOOLS, executeLogTool, runClaudeLogChat } from './log-ai-tools';
+import { runGeminiChat } from '../../ai-tools/gemini-agent';
+import { geminiModelDisplayName } from '../../../shared/ai-gemini';
 import { formatAltitudeFromMeters, formatCapacityFromMah, formatSpeedFromMetersPerSecond } from '../../../shared/user-units.js';
 import { useTranslation } from 'react-i18next';
 
@@ -290,7 +292,9 @@ export function AiAnalysisPanel() {
   const isAiAnalyzing = useLogStore((s) => s.isAiAnalyzing);
   const aiAnalysisError = useLogStore((s) => s.aiAnalysisError);
   // Installing Claude Advisor is the switch: its key powers this, no separate provider setup
-  const aiProvider = useSettingsStore((s) => s.aiProvider) ?? 'claude';
+  const aiProvider = useSettingsStore((s) => s.aiProvider) ?? 'gemini';
+  const geminiModel = useSettingsStore((s) => s.geminiModel);
+  const geminiThinkingLevel = useSettingsStore((s) => s.geminiThinkingLevel);
   const aiWarningDismissed = useSettingsStore((s) => s.aiWarningDismissed);
   const altitudeUnit = useSettingsStore((s) => s.unitPreferences.altitude);
   const electricCapacityUnit = useSettingsStore((s) => s.unitPreferences.electricCapacity);
@@ -390,7 +394,7 @@ export function AiAnalysisPanel() {
 
     // Claude gets tools to query the raw log on demand (see log-ai-tools.ts);
     // other providers only get the summary + health results below.
-    const toolSection = aiProvider === 'claude'
+    const toolSection = aiProvider === 'claude' || aiProvider === 'gemini'
       ? `
 
 ## Reading the Log (IMPORTANT)
@@ -479,6 +483,43 @@ If a parameter requires a reboot, mention it in your explanation text.${rebootPa
       return;
     }
 
+    // Gemini 4 runs the full tool-calling loop over the raw parsed log.
+    if (aiProvider === 'gemini') {
+      const call = window.electronAPI?.logAiGeminiTool;
+      if (!call) {
+        store.setIsAiAnalyzing(false);
+        store.setAiAnalysisError('Gemini API proxy unavailable'); // i18n-exempt
+        return;
+      }
+      const prior = store.aiMessages.slice(0, -1).map((m) => ({
+        role: (m.role === 'assistant' ? 'model' : 'user') as 'user' | 'model',
+        parts: [{ text: m.content }],
+      }));
+      const lastUser = store.aiMessages[store.aiMessages.length - 1]?.content ?? '';
+      const { text, error } = await runGeminiChat({
+        system: buildSystemContext(),
+        contents: prior,
+        userText: lastUser,
+        tools: CLAUDE_LOG_TOOLS as unknown as ReadonlyArray<{ name: string; description: string; input_schema?: unknown }>,
+        executeTool: (name, args) => executeLogTool(name, args, currentLog),
+        model: geminiModel,
+        thinkingLevel: geminiThinkingLevel,
+        call: (body) =>
+          cancelToken.cancelled
+            ? Promise.resolve({ success: false, error: 'Stopped' })
+            : call(body),
+        isCancelled: () => cancelToken.cancelled,
+      });
+      if (cancelToken.cancelled) return;
+      store.setIsAiAnalyzing(false);
+      if (text) {
+        store.addAiMessage({ role: 'assistant', content: text });
+      } else {
+        store.setAiAnalysisError(error ?? t('logs:ai.analysisFailed'));
+      }
+      return;
+    }
+
     const result = await window.electronAPI?.logAiAnalyze({
       provider: aiProvider,
       messages: store.aiMessages,
@@ -492,7 +533,7 @@ If a parameter requires a reboot, mention it in your explanation text.${rebootPa
     } else {
       store.setAiAnalysisError(result?.error ?? t('logs:ai.analysisFailed'));
     }
-  }, [aiProvider, currentLog, buildSystemContext, t]);
+  }, [aiProvider, geminiModel, geminiThinkingLevel, currentLog, buildSystemContext, t]);
 
   const handleStopAi = useCallback(() => {
     if (cancelAiRef.current) cancelAiRef.current.cancelled = true;
@@ -545,7 +586,7 @@ If a parameter requires a reboot, mention it in your explanation text.${rebootPa
     }
   }, []);
 
-  const providerName = aiProvider === 'claude' ? 'Claude' : aiProvider === 'openai' ? 'OpenAI' : 'Gemini';
+  const providerName = aiProvider === 'claude' ? 'Claude' : aiProvider === 'openai' ? 'OpenAI' : geminiModelDisplayName(geminiModel);
 
   if (!aiProvider) {
     return (

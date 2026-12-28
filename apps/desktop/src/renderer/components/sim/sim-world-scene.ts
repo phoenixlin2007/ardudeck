@@ -491,7 +491,8 @@ export function createSimWorldScene(canvas: HTMLCanvasElement): SimWorldScene {
     }
     const altMsl = models.place(h, groundAt);
     h.holder.position.set(x, homeElev == null ? 0 : altMsl - homeElev, z);
-    h.holder.visible = !worldTilesHasVisible;
+    const hideFor3d = worldTilesHasVisible || (google3dActive && h.entry.slug === 'local-landmarks');
+    h.holder.visible = !hideFor3d;
   };
   const models = createSceneModelSet({ parent: scene, onLoaded: placeModel, onChange: () => {} });
   const modelBuffer = new THREE.Vector2();
@@ -517,7 +518,9 @@ export function createSimWorldScene(canvas: HTMLCanvasElement): SimWorldScene {
       (scene.fog as THREE.Fog).far = DEFAULT_FOG_FAR;
     }
     for (const h of models.handles()) {
-      if (h.loaded && meshFrame) h.holder.visible = !has3d;
+      if (h.loaded && meshFrame) {
+        h.holder.visible = !(has3d || (google3dActive && h.entry.slug === 'local-landmarks'));
+      }
     }
   };
 

@@ -1087,6 +1087,8 @@ export const IPC_CHANNELS = {
    *  executes tools against the parsed log locally; main just proxies the HTTP
    *  call so the API key never leaves the main process. */
   LOG_AI_CLAUDE_TOOL: 'log:ai-claude-tool',
+  /** One round-trip of the Gemini 4 function-calling loop: API key stays in main. */
+  LOG_AI_GEMINI_TOOL: 'log:ai-gemini-tool',
   LOG_CHAT_SAVE: 'log:chat-save',
   LOG_CHAT_LOAD: 'log:chat-load',
   LOG_RECENT_GET: 'log:recent-get',
@@ -1979,6 +1981,8 @@ export interface SettingsStoreSchema {
   voiceAlertLevel?: 'all' | 'important' | 'off';
   voiceVolumeArmed?: number;
   aiProvider?: 'claude' | 'openai' | 'gemini' | null;
+  geminiModel?: string;
+  geminiThinkingLevel?: 'default' | 'minimal' | 'low' | 'medium' | 'high';
   /** User-saved survey planner presets. Built-in presets ship in code. */
   surveyPresets?: PersistedSurveyPreset[];
   /** Last-used survey preset id (built-in or user-defined). Restored on app start. */

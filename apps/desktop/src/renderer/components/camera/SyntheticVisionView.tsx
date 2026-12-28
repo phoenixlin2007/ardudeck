@@ -329,6 +329,7 @@ export function SyntheticVisionView({ vehicle, isPrimary, osd, onActivate, strea
   const customTilesUrl = useCameraStore((s) => s.svtCustomTilesUrl);
   const customTilesAttribution = useCameraStore((s) => s.svtCustomTilesAttribution);
   const tiles3dHeightOffsetM = useCameraStore((s) => s.svt3dTilesHeightOffsetM);
+  const showLocalLandmarks = useCameraStore((s) => s.svtLocalLandmarks);
   const google3dTilesKey = useMapKeysStore((s) => s.google3dTilesKey);
   const [tiles3dState, setTiles3dState] = useState<Svt3dTilesState>({
     status: 'idle',
@@ -363,7 +364,16 @@ export function SyntheticVisionView({ vehicle, isPrimary, osd, onActivate, strea
   // the last building set, kept so a model change re-cuts it without a reload
   const buildingsDataRef = useRef<{ list: Building[]; grid: ElevationGrid; lat: number; lon: number } | null>(null);
   const [modelsLoaded, setModelsLoaded] = useState(0);
-  const modelExclusions = () => exclusionZonesFor(meshesFor('svt'), (k) => sceneRef.current?.modelRadius(k));
+  const visibleSvtMeshes = () => {
+    const all = meshesFor('svt');
+    // Built-in local GLB landmarks (Taipei 101 / CKS Memorial) duplicate Google
+    // 3D Tiles buildings, so suppress them automatically whenever Google 3D is active
+    // or when the user disables local landmarks.
+    return showLocalLandmarks && !googleTilesActive
+      ? all
+      : all.filter((m) => m.slug !== 'local-landmarks');
+  };
+  const modelExclusions = () => exclusionZonesFor(visibleSvtMeshes(), (k) => sceneRef.current?.modelRadius(k));
   // The grid the drape follows: state, not a ref, so a new patch re-runs the
   // imagery effect. Quality changes and the toggle do the same.
   const [drapeGrid, setDrapeGrid] = useState<ElevationGrid | null>(null);
@@ -801,9 +811,10 @@ export function SyntheticVisionView({ vehicle, isPrimary, osd, onActivate, strea
 
   // Module meshes ride the terrain grid; re-place them on every mesh or terrain change.
   useEffect(() => {
-    sceneRef.current?.setMeshes(meshesFor('svt'));
+    sceneRef.current?.setMeshes(visibleSvtMeshes());
     dirtyRef.current = true;
-  }, [meshVersion, terrainVersion, terrainStatus]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [meshVersion, terrainVersion, terrainStatus, showLocalLandmarks, googleTilesActive]);
 
   // ─── Satellite drape ──────────────────────────────────────────────────────
   // Rings follow the AIRCRAFT, not the terrain patch: the sharp inner ring is

@@ -60,6 +60,56 @@ export const AI_TOOLS: AiToolDefinition[] = [
     description: 'The latest text messages from the vehicle (pre-arm failures, errors, calibration results, mode changes), oldest first.',
     input: { limit: z.number().optional().describe('How many, default 30') },
   },
+  {
+    name: 'search_location',
+    effect: 'read',
+    timeoutMs: READ_MS,
+    description:
+      'Look up geographic coordinates (latitude and longitude) for a place name, landmark, or address (e.g. "台北 101", "Taipei 101", "中正紀念堂"). Always call this before proposing navigation to a named place.',
+    input: {
+      query: z.string().min(1).describe('Place name, landmark, or address to geocode'),
+    },
+  },
+  {
+    name: 'propose_goto',
+    effect: 'propose',
+    timeoutMs: REVIEW_MS,
+    description:
+      'Propose immediate Guided navigation (MAV_CMD_DO_REPOSITION) to a destination coordinate. Always shows a confirmation card to the pilot with destination name, coordinates, distance, and editable altitude — nothing is sent to the vehicle until the pilot clicks Confirm. If the vehicle is disarmed, the pilot can choose to add it to the mission planner instead.',
+    input: {
+      name: z.string().describe('Destination label shown to the pilot, e.g. "台北 101"'),
+      lat: z.number().describe('Destination latitude, degrees'),
+      lng: z.number().describe('Destination longitude, degrees'),
+      altitudeM: z.number().optional().describe('Target altitude in metres above home (default: current vehicle relativeAlt or 30 m)'),
+      speedMs: z.number().optional().describe('Optional cruise groundspeed in m/s'),
+      reason: z.string().optional().describe('Short one-line reason shown to the pilot'),
+    },
+  },
+  {
+    name: 'propose_takeoff',
+    effect: 'propose',
+    timeoutMs: REVIEW_MS,
+    description:
+      'Propose an automatic takeoff sequence to a target altitude. Always shows a confirmation card to the pilot with vehicle type, takeoff procedure, and editable altitude — the vehicle is NEVER armed or launched until the pilot clicks Confirm. For Copter/Multirotor: waits for GPS, switches to Stabilize, arms, switches to Guided, and climbs vertically to target altitude and hovers. For Fixed-Wing/Plane: waits for GPS, sets TKOFF_ALT (or MIS_TAKEOFF_ALT on PX4), switches to TAKEOFF mode, and arms so the plane launches, climbs to target altitude, and automatically enters a loiter circle. For VTOL: performs vertical takeoff.',
+    input: {
+      altitudeM: z.number().min(2).max(500).optional().describe('Target takeoff altitude in metres above home (e.g. 100 for 100 m; defaults to 30 m for copter/VTOL or 50 m for plane)'),
+      forceArm: z.boolean().optional().describe('Force-arm bypass (default false; pilot can toggle in the confirmation card)'),
+      reason: z.string().optional().describe('Short one-line reason shown to the pilot'),
+    },
+  },
+  {
+    name: 'propose_flight_mode',
+    effect: 'propose',
+    timeoutMs: REVIEW_MS,
+    description:
+      'Propose switching the connected vehicle to a target flight mode (e.g. TAKEOFF, GUIDED, LOITER, RTL, LAND, AUTO, STABILIZE, ALT_HOLD, POSHOLD, FBWA, FBWB, CRUISE, MANUAL, QSTABILIZE, QHOVER, QLOITER, QLAND, QRTL, or PX4 Takeoff/Hold/Return/Land/Mission/Position). Always shows a confirmation card to the pilot — nothing is sent to the vehicle until the pilot clicks Confirm. For TAKEOFF on ArduPlane/PX4, the pilot can also optionally set target takeoff altitude and arm on the card; for TAKEOFF on Copter/VTOL, this automatically opens the full takeoff confirmation card.',
+    input: {
+      mode: z.string().min(1).describe('Target flight mode name, e.g. "TAKEOFF", "RTL", "LOITER", "LAND", "GUIDED", "AUTO", "STABILIZE", "FBWA"'),
+      arm: z.boolean().optional().describe('If true, pre-selects also arming the vehicle after switching mode (pilot can toggle in the card)'),
+      altitudeM: z.number().min(2).max(500).optional().describe('Optional target takeoff altitude in metres when switching to TAKEOFF'),
+      reason: z.string().optional().describe('Short one-line reason shown to the pilot'),
+    },
+  },
 
   // --- Parameters ---
   {

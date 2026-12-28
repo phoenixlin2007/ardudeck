@@ -14,6 +14,7 @@ import type { DisplayTarget, DisplayConfig } from '../shared/instrument-display-
 import { forwardPacketToUsbFeeds, forwardToUsbFeeds } from './instrument-display/display-link.js';
 import { displaysEnabled } from './instrument-display/enabled.js';
 import type { GraphicsInfo, GraphicsMode } from '../shared/window-types.js';
+import { resolveGeminiModel, type GeminiThinkingLevel } from '../shared/ai-gemini.js';
 import Store from 'electron-store';
 import {
   recordSigningEvent,
@@ -15459,8 +15460,10 @@ export function setupIpcHandlers(mainWindow: BrowserWindow): void {
     provider: 'claude' | 'openai' | 'gemini';
     messages: { role: 'user' | 'assistant'; content: string }[];
     systemContext: string;
+    model?: string;
+    thinkingLevel?: GeminiThinkingLevel;
   }): Promise<{ success: boolean; response?: string; error?: string }> => {
-    const { provider, messages, systemContext } = args;
+    const { provider, messages, systemContext, model, thinkingLevel } = args;
 
     const apiKey = provider === 'claude' ? await claudeApiKey() : getApiKey(`ai-${provider}`);
     if (!apiKey) {
@@ -15468,7 +15471,7 @@ export function setupIpcHandlers(mainWindow: BrowserWindow): void {
     }
 
     try {
-      const response = await callAiProvider(provider, apiKey, systemContext, messages);
+      const response = await callAiProvider(provider, apiKey, systemContext, messages, model, thinkingLevel);
       return { success: true, response };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
@@ -15510,6 +15513,71 @@ export function setupIpcHandlers(mainWindow: BrowserWindow): void {
       }
       const json = await res.json() as { content: unknown[]; stop_reason: string };
       return { success: true, content: json.content, stop_reason: json.stop_reason };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return { success: false, error: msg };
+    }
+  });
+
+  // Gemini 4 tool-calling loop proxy. Preserves raw model parts (including
+  // thought / thoughtSignature) so multi-turn function calling works cleanly.
+  ipcMain.handle(IPC_CHANNELS.LOG_AI_GEMINI_TOOL, async (_, args: {
+    model?: string;
+    thinkingLevel?: GeminiThinkingLevel;
+    system: string;
+    contents: unknown[];
+    tools?: unknown[];
+    maxOutputTokens?: number;
+  }): Promise<{ success: boolean; parts?: unknown[]; finishReason?: string; error?: string }> => {
+    const apiKey = getApiKey('ai-gemini');
+    if (!apiKey) {
+      return { success: false, error: '尚未設定 Gemini API Key，請到「設定 → AI」或點擊右上角設定輸入。' };
+    }
+    const modelId = resolveGeminiModel(args.model);
+    const generationConfig: Record<string, unknown> = {
+      maxOutputTokens: Math.max(256, Math.min(65536, Number(args.maxOutputTokens) || 8192)),
+    };
+    if (args.thinkingLevel && args.thinkingLevel !== 'default') {
+      generationConfig.thinkingConfig = { thinkingLevel: args.thinkingLevel };
+    }
+    const payload: Record<string, unknown> = {
+      systemInstruction: { parts: [{ text: args.system }] },
+      contents: args.contents,
+      generationConfig,
+    };
+    if (Array.isArray(args.tools) && args.tools.length > 0) {
+      payload.tools = [{ functionDeclarations: args.tools }];
+    }
+    try {
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelId)}:generateContent`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': apiKey,
+          },
+          body: JSON.stringify(payload),
+        },
+      );
+      if (!res.ok) {
+        const body = await res.text();
+        return { success: false, error: `Gemini API error (${modelId}) ${res.status}: ${body}` };
+      }
+      const json = await res.json() as {
+        candidates?: Array<{ content?: { parts?: unknown[] }; finishReason?: string }>;
+        promptFeedback?: { blockReason?: string };
+      };
+      const candidate = json.candidates?.[0];
+      if (!candidate) {
+        const reason = json.promptFeedback?.blockReason ?? 'empty response';
+        return { success: false, error: `Gemini returned no candidates (${reason}).` };
+      }
+      return {
+        success: true,
+        parts: candidate.content?.parts ?? [],
+        finishReason: candidate.finishReason,
+      };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       return { success: false, error: msg };
@@ -15781,6 +15849,8 @@ async function callAiProvider(
   apiKey: string,
   system: string,
   messages: { role: 'user' | 'assistant'; content: string }[],
+  model?: string,
+  thinkingLevel?: GeminiThinkingLevel,
 ): Promise<string> {
   if (provider === 'claude') {
     const res = await fetch('https://api.anthropic.com/v1/messages', {
@@ -15827,26 +15897,44 @@ async function callAiProvider(
   }
 
   if (provider === 'gemini') {
-    // Gemini: system instruction + conversation history
+    // Gemini 4 series: system instruction + conversation history via x-goog-api-key header
+    const modelId = resolveGeminiModel(model);
     const contents = messages.map((m) => ({
       role: m.role === 'assistant' ? 'model' : 'user',
       parts: [{ text: m.content }],
     }));
-    const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${apiKey}`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        systemInstruction: { parts: [{ text: system }] },
-        contents,
-        generationConfig: { maxOutputTokens: 2048 },
-      }),
-    });
+    const generationConfig: Record<string, unknown> = { maxOutputTokens: 8192 };
+    if (thinkingLevel && thinkingLevel !== 'default') {
+      generationConfig.thinkingConfig = { thinkingLevel };
+    }
+    const res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelId)}:generateContent`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': apiKey,
+        },
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: system }] },
+          contents,
+          generationConfig,
+        }),
+      },
+    );
     if (!res.ok) {
       const body = await res.text();
-      throw new Error(`Gemini API error ${res.status}: ${body}`);
+      throw new Error(`Gemini API error (${modelId}) ${res.status}: ${body}`);
     }
-    const json = await res.json() as { candidates: { content: { parts: { text: string }[] } }[] };
-    return json.candidates[0]?.content?.parts?.map((p) => p.text).join('') ?? '';
+    const json = await res.json() as {
+      candidates?: Array<{ content?: { parts?: Array<{ text?: string; thought?: boolean }> } }>;
+    };
+    return (
+      json.candidates?.[0]?.content?.parts
+        ?.filter((p) => !p.thought && typeof p.text === 'string')
+        .map((p) => p.text)
+        .join('') ?? ''
+    );
   }
 
   throw new Error(`Unknown provider: ${provider}`);

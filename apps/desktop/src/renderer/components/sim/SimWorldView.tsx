@@ -1016,7 +1016,8 @@ export default function SimWorldView({
   }, [showTerrain, hasGeoOrigin, quality, originRev]);
 
   const meshVersion = useSceneMeshStore((s) => s.version);
-  const [showSceneModels, setShowSceneModels] = useState(true);
+  const showSceneModels = useCameraStore((s) => s.svtLocalLandmarks);
+  const setShowSceneModels = useCameraStore((s) => s.setSvtLocalLandmarks);
   const tiles3dMode = useCameraStore((s) => valid3dTilesMode(s.svt3dTilesMode));
   const setSvt3dTilesMode = useCameraStore((s) => s.setSvt3dTilesMode);
   const customTilesUrl = useCameraStore((s) => s.svtCustomTilesUrl);
@@ -1046,11 +1047,15 @@ export default function SimWorldView({
     const origin = geoOriginRef.current ?? flatLatLon();
     const p = useTelemetryStore.getState().position;
     const homeElevMsl = p.lat !== 0 || p.lon !== 0 ? p.alt - p.relativeAlt : null;
+    const all = meshesFor('sim');
+    const filtered = showSceneModels && !googleTilesActive
+      ? all
+      : all.filter((m) => m.slug !== 'local-landmarks');
     scene.setMeshes(
-      showSceneModels ? meshesFor('sim') : [],
+      filtered,
       origin ? { origin, grid: showTerrain ? simGrid : null, homeElevMsl } : null,
     );
-  }, [meshVersion, showSceneModels, showTerrain, hasGeoOrigin, originRev, simGrid]);
+  }, [meshVersion, showSceneModels, googleTilesActive, showTerrain, hasGeoOrigin, originRev, simGrid]);
 
   useEffect(() => {
     const origin = geoOriginRef.current ?? flatLatLon();
@@ -1398,10 +1403,19 @@ export default function SimWorldView({
           Google 3D
         </button>
         <button
-          onClick={() => setShowSceneModels((v) => !v)}
-          data-tip="顯示 / 隱藏自訂 3D GLB 模型 (Toggle Custom 3D GLB Landmarks)" // i18n-exempt
+          onClick={() => setShowSceneModels(!showSceneModels)}
+          disabled={googleTilesActive}
+          data-tip={
+            googleTilesActive
+              ? '啟用 Google 3D Tiles 時會自動隱藏內建地標 GLB，避免重複顯示' // i18n-exempt
+              : '顯示 / 隱藏內建 3D 地標 GLB 模型（台北 101 等）' // i18n-exempt
+          }
           className={`rounded-lg border border-subtle px-3 py-1.5 text-xs font-medium shadow-lg transition-colors ${
-            showSceneModels ? 'bg-emerald-600 text-white' : 'bg-surface-raised text-content-secondary hover:text-content'
+            googleTilesActive
+              ? 'bg-surface-raised text-content-tertiary opacity-50 cursor-not-allowed'
+              : showSceneModels
+                ? 'bg-emerald-600 text-white'
+                : 'bg-surface-raised text-content-secondary hover:text-content'
           }`}
         >
           {/* i18n-exempt */}

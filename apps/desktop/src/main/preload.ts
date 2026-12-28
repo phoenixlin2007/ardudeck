@@ -1342,6 +1342,8 @@ const api = {
     provider: 'claude' | 'openai' | 'gemini';
     messages: { role: 'user' | 'assistant'; content: string }[];
     systemContext: string;
+    model?: string;
+    thinkingLevel?: 'default' | 'minimal' | 'low' | 'medium' | 'high';
   }): Promise<{ success: boolean; response?: string; error?: string }> =>
     ipcRenderer.invoke(IPC_CHANNELS.LOG_AI_ANALYZE, args),
 
@@ -1354,6 +1356,18 @@ const api = {
     tools: unknown[];
   }): Promise<{ success: boolean; content?: unknown[]; stop_reason?: string; error?: string }> =>
     ipcRenderer.invoke(IPC_CHANNELS.LOG_AI_CLAUDE_TOOL, args),
+
+  /** Proxy a single Gemini 4 generateContent call (with optional function
+   *  declarations) for the renderer-driven agentic loop. API key stays in main. */
+  logAiGeminiTool: (args: {
+    model?: string;
+    thinkingLevel?: 'default' | 'minimal' | 'low' | 'medium' | 'high';
+    system: string;
+    contents: unknown[];
+    tools?: unknown[];
+    maxOutputTokens?: number;
+  }): Promise<{ success: boolean; parts?: unknown[]; finishReason?: string; error?: string }> =>
+    ipcRenderer.invoke(IPC_CHANNELS.LOG_AI_GEMINI_TOOL, args),
 
   logChatSave: (args: {
     logPath: string;

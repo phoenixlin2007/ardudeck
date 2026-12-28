@@ -9,6 +9,8 @@ import { useLogStore } from '../stores/log-store';
 import { CLAUDE_LOG_TOOLS, executeLogTool, listMessageTypes } from '../components/logs/log-ai-tools';
 import { proposeParameterChanges } from '../lib/param-proposal';
 import { createSetupApi } from '../modules/module-setup-api';
+import { buildLiveStatusSnapshot } from './gemini-agent';
+import { proposeFlightMode, proposeGoto, proposeTakeoff, searchLocation } from './navigation-tools';
 import * as planning from '../testing/agent-planning';
 // Loaded on use: workspace-tools pulls the instrument registry, which imports back into this file.
 const workspace = () => import('./workspace-tools');
@@ -34,17 +36,10 @@ function parameterList(): Array<{ id: string; value: number }> {
 }
 
 function snapshot() {
-  const c = useConnectionStore.getState().connectionState;
-  const t = useTelemetryStore.getState() as unknown as Record<string, Rec | undefined>;
-  const pick = (o: Rec | undefined, keys: string[]) => (o ? Object.fromEntries(keys.map((k) => [k, o[k] ?? null])) : null);
+  const live = buildLiveStatusSnapshot();
   return {
-    connection: { connected: !!c.isConnected, vehicleType: c.vehicleType ?? null, firmware: c.firmware ?? null, systemId: c.systemId ?? null },
-    attitude: pick(t.attitude, ['roll', 'pitch', 'yaw']),
-    position: pick(t.position, ['lat', 'lon', 'alt', 'relativeAlt']),
-    gps: pick(t.gps, ['fixType', 'satellites', 'hdop']),
-    battery: pick(t.battery, ['voltage', 'current', 'remaining']),
-    flight: pick(t.flight, ['mode', 'armed', 'isFlying']),
-    view: useNavigationStore.getState().currentView,
+    ...live,
+    view: live.currentView,
   };
 }
 
@@ -63,6 +58,10 @@ const RUN: Record<string, (input: Rec) => unknown | Promise<unknown>> = {
     const n = Math.max(1, Math.min(Number(limit ?? 30), 200));
     return { total: items.length, items: items.slice(-n) };
   },
+  search_location: ({ query }) => searchLocation(String(query)),
+  propose_goto: (input) => proposeGoto(input as Parameters<typeof proposeGoto>[0]),
+  propose_takeoff: (input) => proposeTakeoff(input as Parameters<typeof proposeTakeoff>[0]),
+  propose_flight_mode: (input) => proposeFlightMode(input as Parameters<typeof proposeFlightMode>[0]),
 
   get_parameter: async ({ name }) => {
     await ensureParameters();

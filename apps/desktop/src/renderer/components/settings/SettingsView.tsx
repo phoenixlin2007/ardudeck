@@ -12,6 +12,7 @@ import { CargoThemeAboutCards } from '../layout/CargoThemeSlots';
 import { TrafficSettingsCard } from './TrafficSettingsCard';
 import { GroupShapeCard } from './GroupShapeCard';
 import { useSettingsStore, type VehicleProfile, type VehicleType, type ExperienceLevel, type UiVisibility } from '../../stores/settings-store';
+import { GEMINI_4_MODELS, GEMINI_THINKING_LEVELS, type GeminiThinkingLevel } from '../../../shared/ai-gemini';
 import { useMapKeysStore } from '../../stores/map-keys-store';
 import { useCameraStore } from '../../stores/camera-store';
 import { CARTO_KEY_SERVICE, GOOGLE_3D_TILES_KEY_SERVICE } from '../../../shared/map-layers';
@@ -2589,23 +2590,25 @@ function ConsoleSettingsSection() {
 
 function AiAnalysisSection() {
   const { t } = useTranslation();
-  const advisorEnabled = useCargoEnabled(ADVISOR_CARGO_SLUG);
   const aiProvider = useSettingsStore((s) => s.aiProvider);
   const setAiProvider = useSettingsStore((s) => s.setAiProvider);
+  const geminiModel = useSettingsStore((s) => s.geminiModel);
+  const setGeminiModel = useSettingsStore((s) => s.setGeminiModel);
+  const geminiThinkingLevel = useSettingsStore((s) => s.geminiThinkingLevel);
+  const setGeminiThinkingLevel = useSettingsStore((s) => s.setGeminiThinkingLevel);
   const [apiKey, setApiKey] = useState('');
   const [hasKey, setHasKey] = useState(false);
   const [saving, setSaving] = useState(false);
+  const isPresetGemini = GEMINI_4_MODELS.some((m) => m.id === geminiModel);
 
-  // Claude Advisor is Claude-only. A single enable toggle backs Claude.
   const providers = [
+    { id: 'gemini' as const, name: 'Gemini (4)', color: 'bg-sky-400' }, // i18n-exempt
     { id: 'claude' as const, name: 'Claude', color: 'bg-orange-500' },
   ];
 
-  // Normalize a stale persisted provider (an earlier build offered OpenAI and
-  // Gemini). Any non-null, non-claude value is coerced to 'claude' so the UI
-  // never sits in a dead state pointing at a provider it no longer offers.
+  // Normalize legacy OpenAI selection to gemini so the UI never points to a removed provider.
   useEffect(() => {
-    if (aiProvider && aiProvider !== 'claude') setAiProvider('claude');
+    if (aiProvider === 'openai') setAiProvider('gemini');
   }, [aiProvider, setAiProvider]);
 
   // Load existing key status on provider change
@@ -2632,8 +2635,6 @@ function AiAnalysisSection() {
     setHasKey(false);
     setAiProvider(null);
   };
-
-  if (!advisorEnabled) return null;
 
   return (
     <div id="settings-ai-analysis" className="mt-8">
@@ -2680,6 +2681,74 @@ function AiAnalysisSection() {
               ))}
             </div>
           </div>
+
+          {/* Gemini 4 model & thinking level selector */}
+          {aiProvider === 'gemini' && (
+            <div className="space-y-3 pt-1">
+              <div>
+                <div className="text-xs text-content-secondary mb-2">
+                  {/* i18n-exempt */}
+                  Gemini 4 模型 (Model)
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {GEMINI_4_MODELS.map((m) => (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => setGeminiModel(m.id)}
+                      className={`text-left px-3 py-2 rounded-lg border transition-colors ${
+                        geminiModel === m.id
+                          ? 'border-sky-500/60 bg-sky-500/10 text-content'
+                          : 'border-subtle bg-surface-input text-content-secondary hover:text-content hover:border-border'
+                      }`}
+                    >
+                      <div className="text-xs font-medium">{m.label}</div>
+                      <div className="text-[11px] text-content-tertiary mt-0.5">{m.description}</div>
+                    </button>
+                  ))}
+                </div>
+                <div className="mt-2 flex items-center gap-2">
+                  <span className="text-[11px] text-content-tertiary shrink-0">
+                    {/* i18n-exempt */}
+                    自訂 ID
+                  </span>
+                  <input
+                    type="text"
+                    value={isPresetGemini ? '' : geminiModel}
+                    onChange={(e) => {
+                      const v = e.target.value.trim();
+                      setGeminiModel(v || 'gemini-4-neon');
+                    }}
+                    placeholder={isPresetGemini ? `目前使用：${geminiModel}` : 'gemini-4-neon'} // i18n-exempt
+                    className="flex-1 bg-surface-input border border-subtle rounded-lg px-2.5 py-1.5 text-xs font-mono text-content placeholder-content-tertiary focus:outline-none focus:border-sky-500/50"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <div className="text-xs text-content-secondary mb-2">
+                  {/* i18n-exempt */}
+                  思考深度 (Thinking Level)
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {GEMINI_THINKING_LEVELS.map((lvl) => (
+                    <button
+                      key={lvl.value}
+                      type="button"
+                      onClick={() => setGeminiThinkingLevel(lvl.value as GeminiThinkingLevel)}
+                      className={`px-2.5 py-1 rounded-md border text-[11px] transition-colors ${
+                        geminiThinkingLevel === lvl.value
+                          ? 'border-sky-500/60 bg-sky-500/15 text-sky-300 font-medium'
+                          : 'border-subtle bg-surface-input text-content-secondary hover:text-content'
+                      }`}
+                    >
+                      {lvl.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
 
           {/* API key input */}
           {aiProvider && (

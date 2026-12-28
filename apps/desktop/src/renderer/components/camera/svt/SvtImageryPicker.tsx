@@ -42,8 +42,11 @@ export function Svt3dTilesPicker({ onOpenSettings }: { onOpenSettings?: () => vo
   const mode = useCameraStore((s) => valid3dTilesMode(s.svt3dTilesMode));
   const setMode = useCameraStore((s) => s.setSvt3dTilesMode);
   const customUrl = useCameraStore((s) => s.svtCustomTilesUrl);
+  const localLandmarks = useCameraStore((s) => s.svtLocalLandmarks);
+  const setLocalLandmarks = useCameraStore((s) => s.setSvtLocalLandmarks);
   const hasGoogleKey = useMapKeysStore((s) => s.google3dTiles);
   const hasCustomUrl = isValidCustomTilesUrl(customUrl);
+  const googleActive = mode === 'google' && hasGoogleKey;
 
   const openMapSettings = () => {
     onOpenSettings?.();
@@ -87,6 +90,29 @@ export function Svt3dTilesPicker({ onOpenSettings }: { onOpenSettings?: () => vo
           </button>
         );
       })}
+      <label
+        className={`mt-1 flex cursor-pointer items-center gap-2 rounded px-1.5 py-1 text-[11px] hover:bg-surface-raised ${
+          googleActive ? 'text-content-tertiary' : 'text-content'
+        }`}
+        title={
+          googleActive
+            ? '啟用 Google 3D Tiles 時會自動隱藏內建地標 GLB，避免與 Google 3D 建築重疊' // i18n-exempt
+            : '顯示或隱藏內建 3D 地標模型（台北 101、中正紀念堂 GLB）' // i18n-exempt
+        }
+      >
+        <input
+          type="checkbox"
+          checked={localLandmarks && !googleActive}
+          disabled={googleActive}
+          onChange={(e) => setLocalLandmarks(e.target.checked)}
+          className="accent-emerald-500"
+        />
+        {/* i18n-exempt */}
+        <span className="truncate">
+          {/* i18n-exempt */}
+          {googleActive ? '內建地標 GLB（Google 3D 已自動隱藏）' : '內建 3D 地標模型（101 等 GLB）'}
+        </span>
+      </label>
     </div>
   );
 }

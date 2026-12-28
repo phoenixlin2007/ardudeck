@@ -278,21 +278,21 @@ async function takeoffCopter(ctx: TakeoffContext): Promise<TakeoffOutcome> {
 
 /**
  * Fixed-wing takeoff:
- *   ARM (in current mode) → set TKOFF_ALT → switch to TAKEOFF mode (13).
- * No NAV_TAKEOFF command — ArduPlane rejects it in GUIDED. The dedicated
- * TAKEOFF mode handles the launch detect (hand throw / runway / catapult)
- * and climbs to the param-driven altitude. Skips the GPS wait because plane
- * can manual-takeoff without a fix.
+ *   GPS ready → set TKOFF_ALT → switch to TAKEOFF mode (13) → ARM.
+ * No NAV_TAKEOFF command — ArduPlane rejects it in GUIDED. Setting TKOFF_ALT
+ * and entering TAKEOFF mode before arming works even when the plane starts in
+ * a non-armable mode (e.g. RTL/GUIDED/LOITER), and falls back to arm-first if
+ * the FC refuses entering TAKEOFF while disarmed.
  *   https://ardupilot.org/plane/docs/automatic-takeoff.html
  */
 async function takeoffPlane(ctx: TakeoffContext): Promise<TakeoffOutcome> {
-  const arm = await armIfNeeded(ctx);
-  if (!arm.ok) return arm;
-
   const cap = ctx.capabilities.takeoff;
   if (cap.method !== 'mode' || cap.modeNum === undefined) {
     return { ok: false, reason: t('panels:takeoff.planeMisconfigured') };
   }
+
+  const gps = await ensureGpsReady(ctx);
+  if (!gps.ok) return gps;
 
   if (cap.altParam) {
     ctx.setStatus({ text: t('panels:takeoff.settingParam', { param: cap.altParam, value: takeoffAltitudeLabel(ctx) }), type: 'info' });
@@ -305,8 +305,16 @@ async function takeoffPlane(ctx: TakeoffContext): Promise<TakeoffOutcome> {
     }
   }
 
-  const into = await switchMode(ctx, cap.modeNum, 'TAKEOFF');
-  if (!into.ok) return into;
+  // Try switching to TAKEOFF first (handles starting from non-armable modes
+  // like RTL/GUIDED/LOITER); if refused while disarmed, arm first then switch.
+  const preInto = await switchMode(ctx, cap.modeNum, 'TAKEOFF');
+  const arm = await armIfNeeded(ctx);
+  if (!arm.ok) return arm;
+
+  if (!preInto.ok) {
+    const into = await switchMode(ctx, cap.modeNum, 'TAKEOFF');
+    if (!into.ok) return into;
+  }
 
   ctx.setStatus({ text: t('panels:takeoff.takingOffTo', { alt: takeoffAltitudeLabel(ctx) }), type: 'success' });
   return { ok: true };

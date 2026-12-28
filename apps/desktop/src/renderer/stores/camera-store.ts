@@ -74,6 +74,8 @@ interface CameraState {
   svtCustomTilesAttribution: string;
   /** Optional vertical fine-tune offset in metres for 3D Tiles alignment (-200..200). */
   svt3dTilesHeightOffsetM: number;
+  /** Show built-in local GLB landmarks (e.g. Taipei 101 / CKS Memorial). Auto-hidden when Google 3D Tiles is active. */
+  svtLocalLandmarks: boolean;
   /** Pin this window to one vehicle, ignoring the active selection. Null = follow. */
   lockedVehicleKey: string | null;
   osd: OsdLayers;
@@ -115,6 +117,7 @@ interface CameraState {
   setSvtCustomTilesUrl: (url: string) => void;
   setSvtCustomTilesAttribution: (attribution: string) => void;
   setSvt3dTilesHeightOffsetM: (offsetM: number) => void;
+  setSvtLocalLandmarks: (on: boolean) => void;
   setLockedVehicle: (vehicleKey: string | null) => void;
   toggleOsd: (layer: keyof OsdLayers) => void;
   setGridCols: (cols: number) => void;
@@ -152,6 +155,7 @@ export const useCameraStore = create<CameraState>()(
       svtCustomTilesUrl: '',
       svtCustomTilesAttribution: '',
       svt3dTilesHeightOffsetM: 0,
+      svtLocalLandmarks: true,
       lockedVehicleKey: null,
       osd: { ...DEFAULT_OSD_LAYERS },
       gridCols: 2,
@@ -276,6 +280,7 @@ export const useCameraStore = create<CameraState>()(
       setSvtCustomTilesAttribution: (svtCustomTilesAttribution) => set({ svtCustomTilesAttribution: svtCustomTilesAttribution.trim() }),
       setSvt3dTilesHeightOffsetM: (offsetM) =>
         set({ svt3dTilesHeightOffsetM: Number.isFinite(offsetM) ? Math.max(-200, Math.min(200, Math.round(offsetM * 10) / 10)) : 0 }),
+      setSvtLocalLandmarks: (svtLocalLandmarks) => set({ svtLocalLandmarks }),
       setLockedVehicle: (lockedVehicleKey) => set({ lockedVehicleKey }),
       toggleOsd: (layer) => set((s) => ({ osd: { ...s.osd, [layer]: !s.osd[layer] } })),
       setGridCols: (gridCols) => set({ gridCols: Math.max(1, Math.min(4, gridCols)) }),
@@ -330,6 +335,7 @@ export const useCameraStore = create<CameraState>()(
         svtCustomTilesUrl: s.svtCustomTilesUrl,
         svtCustomTilesAttribution: s.svtCustomTilesAttribution,
         svt3dTilesHeightOffsetM: s.svt3dTilesHeightOffsetM,
+        svtLocalLandmarks: s.svtLocalLandmarks,
         osd: s.osd,
         gridCols: s.gridCols,
         gimbalByVehicle: s.gimbalByVehicle,

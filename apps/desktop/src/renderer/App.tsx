@@ -20,6 +20,7 @@ import { ParametersView } from './components/parameters/ParametersView';
 import { DeepLinkInstallPrompt } from './components/modules/DeepLinkInstallPrompt';
 import { MissionPlanningView } from './components/mission';
 import { TouchMissionLauncher } from './components/touch-mission/TouchMissionLauncher';
+import { AiAssistantDrawer } from './components/ai/AiAssistantDrawer';
 import { SettingsView } from './components/settings';
 import { FirmwareFlashView } from './components/firmware';
 import CliView from './components/cli/CliView';
@@ -1493,6 +1494,7 @@ function App() {
     <ParamLinkNotice />
     <ModuleDock />
     <TouchMissionLauncher />
+    <AiAssistantDrawer />
     <ModuleProposalDialog />
     <MissionFitDialog />
     <ProductionWriteDialog />

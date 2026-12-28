@@ -72,6 +72,7 @@ import { createVehicleThreeJsLayer, type VehicleThreeJsLayer } from './vehicle-t
 import { createMeshThreeJsLayer, type MeshThreeJsLayer } from './mesh-threejs-layer';
 import { demSourceMaxZoom, useTileSourceStore } from '../../stores/tile-source-store';
 import { meshesFor, useSceneMeshStore } from '../../stores/scene-mesh-store';
+import { useCameraStore } from '../../stores/camera-store';
 
 // Shared map layer definitions (centralized)
 import { findModuleBasemap, useModuleBasemaps } from '../../stores/basemap-store';
@@ -324,9 +325,14 @@ export function Mission3DPanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [terrainVersion]);
 
+  const showLocalLandmarks = useCameraStore((s) => s.svtLocalLandmarks);
   useEffect(() => {
-    meshLayerRef.current?.setMeshes(meshesFor('mission3d'), exaggeration);
-  }, [meshVersion, exaggeration]);
+    const all = meshesFor('mission3d');
+    meshLayerRef.current?.setMeshes(
+      showLocalLandmarks ? all : all.filter((m) => m.slug !== 'local-landmarks'),
+      exaggeration,
+    );
+  }, [meshVersion, exaggeration, showLocalLandmarks]);
   const [mapReady, setMapReady] = useState(false);
   const [ipLocation] = useIpLocation();
 
@@ -778,7 +784,12 @@ export function Mission3DPanel({
       if (heightfieldRef.current) meshLayer.setFallbackGround(live.current.ground);
       meshLayerRef.current = meshLayer;
       map.addLayer(meshLayer.layer);
-      meshLayer.setMeshes(meshesFor('mission3d'), exaggeration);
+      const initialMeshes = meshesFor('mission3d');
+      const allowLocal = useCameraStore.getState().svtLocalLandmarks;
+      meshLayer.setMeshes(
+        allowLocal ? initialMeshes : initialMeshes.filter((m) => m.slug !== 'local-landmarks'),
+        exaggeration,
+      );
 
       // plain map clicks: add a waypoint or set home, as on the 2D map
       map.on('click', (e) => mapClickRef.current(e));

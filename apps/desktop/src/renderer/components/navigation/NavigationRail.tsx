@@ -1,7 +1,8 @@
 import { useTranslation } from 'react-i18next';
 import { useEffect, useState } from 'react';
-import { Film, Hand } from 'lucide-react';
+import { Film, Hand, Sparkles } from 'lucide-react';
 import { useTouchMissionStore } from '../../stores/touch-mission-store';
+import { useAiAssistantStore } from '../../stores/ai-assistant-store';
 import { useTouchStrings } from '../touch-mission/touch-strings';
 import { MediaGallery } from '../camera/MediaGallery';
 import { useNavigationStore, type ViewId } from '../../stores/navigation-store';
@@ -254,6 +255,7 @@ export function NavigationRail({ onViewChange }: NavigationRailProps) {
   const { t } = useTranslation();
   const touchStrings = useTouchStrings();
   const touchMissionOpen = useTouchMissionStore((s) => s.isOpen);
+  const aiDrawerOpen = useAiAssistantStore((s) => s.isOpen);
   const { currentView, setView } = useNavigationStore();
   const connectionState = useConnectionStore((s) => s.connectionState);
 
@@ -398,6 +400,24 @@ export function NavigationRail({ onViewChange }: NavigationRailProps) {
       <div className="flex-1" />
 
       <MediaButton />
+
+      {/* Always-available AI Assistant (Gemini 4 / Claude) */}
+      <button
+        type="button"
+        onClick={() => useAiAssistantStore.getState().toggle()}
+        className={`relative w-10 h-10 rounded-lg flex items-center justify-center transition-all duration-200 group ${
+          aiDrawerOpen
+            ? 'bg-sky-500/20 text-sky-400'
+            : 'text-content-tertiary hover:text-sky-300 hover:bg-surface-raised'
+        }`}
+        title="AI 飛控助理 (Cmd/Ctrl+J)" // i18n-exempt
+      >
+        <Sparkles className="w-5 h-5" />
+        <div className="absolute left-full ml-2 px-2 py-1 bg-surface-solid text-content text-xs rounded opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all whitespace-nowrap z-50 shadow-lg">
+          {/* i18n-exempt */}
+          AI 助理 (Cmd/Ctrl+J)
+        </div>
+      </button>
 
       {/* Theme toggle */}
       <ThemeToggle />
