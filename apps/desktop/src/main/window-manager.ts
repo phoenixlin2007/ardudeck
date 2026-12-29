@@ -437,7 +437,6 @@ export function listDisplays(): ArDisplayInfo[] {
  */
 export function openArDisplayWindow(req: OpenArDisplayRequest = {}): OpenArDisplayResult {
   extendFocusGrace(3000);
-  const mainWasFocused = Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused());
   const displays = listDisplays();
   const target = pickArDisplay(displays, { displayId: req.displayId }) ?? displays[0]!;
 
@@ -492,25 +491,14 @@ export function openArDisplayWindow(req: OpenArDisplayRequest = {}): OpenArDispl
     if (win.isDestroyed()) return;
     extendFocusGrace(3000);
     win.setBounds(target.bounds);
+    win.show();
     // On macOS, simple fullscreen avoids Mission Control Spaces animation and
     // keeps the primary MacBook screen active for GCS even when "Displays have
-    // separate Spaces" is turned off. Use showInactive() on external displays
-    // so projecting to AR glasses does not steal focus from the main GCS window.
+    // separate Spaces" is turned off.
     if (process.platform === 'darwin') {
-      if (!target.isPrimary) win.showInactive();
-      else win.show();
       win.setSimpleFullScreen(true);
     } else {
-      if (!target.isPrimary) win.showInactive();
-      else win.show();
       win.setFullScreen(true);
-    }
-    if (mainWasFocused && !target.isPrimary && mainWindow && !mainWindow.isDestroyed()) {
-      setTimeout(() => {
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          mainWindow.focus();
-        }
-      }, 150);
     }
   });
 
