@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isLikelyArDisplayLabel, pickArDisplay } from './ar-display-select';
+import { isLikelyArDisplayLabel, pickArDisplay, pickExternalArDisplay } from './ar-display-select';
 import type { ArDisplayInfo } from './xreal-types';
 
 function makeDisplay(overrides: Partial<ArDisplayInfo> & { id: number; label: string }): ArDisplayInfo {
@@ -63,5 +63,17 @@ describe('ar-display-select', () => {
     expect(pickArDisplay(displays, { displayId: 20 })?.id).toBe(20);
     // After EDID switch, old id 30 disappeared -> label match recovers new id 31
     expect(pickArDisplay(displays, { displayId: 30, displayLabel: 'XREAL Air 2 Pro' })?.id).toBe(31);
+  });
+
+  it('pickExternalArDisplay returns undefined when only the primary display exists', () => {
+    const onlyPrimary = [makeDisplay({ id: 1, label: 'ROG Ally Internal', isPrimary: true })];
+    expect(pickExternalArDisplay(onlyPrimary)).toBeUndefined();
+    expect(pickExternalArDisplay(onlyPrimary, { displayId: 1 })).toBeUndefined();
+
+    const withGlasses = [
+      makeDisplay({ id: 1, label: 'ROG Ally Internal', isPrimary: true }),
+      makeDisplay({ id: 2, label: 'XREAL Air 2 Pro', isPrimary: false }),
+    ];
+    expect(pickExternalArDisplay(withGlasses)?.id).toBe(2);
   });
 });

@@ -35,6 +35,7 @@ export interface OpenArDisplayRequest {
 export interface OpenArDisplayResult {
   windowId: string;
   display: ArDisplayInfo;
+  error?: string;
 }
 
 /** Head pose pushed from main process (OpenTrack UDP 4242) to all windows. */

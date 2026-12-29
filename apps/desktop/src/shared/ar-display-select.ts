@@ -72,3 +72,17 @@ export function pickArDisplay(
     displays[0]
   );
 }
+
+/**
+ * Select an external (non-primary) target display for AR glasses projection.
+ * Returns `undefined` when no external display is connected (or OS is mirroring),
+ * so AR projection never hijacks the primary GCS display by mistake.
+ */
+export function pickExternalArDisplay(
+  displays: readonly ArDisplayInfo[],
+  preferred?: ArDisplayPreference,
+): ArDisplayInfo | undefined {
+  const external = displays.filter((d) => !d.isPrimary);
+  if (external.length === 0) return undefined;
+  return pickArDisplay(external, preferred);
+}

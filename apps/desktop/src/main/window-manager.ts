@@ -23,7 +23,7 @@ import type {
 import { IPC_CHANNELS, type RemoteDeckLayout } from '../shared/ipc-channels.js';
 import { remoteDeckServer, getPhoneLayout, setPhoneLayout } from './remote-deck/remote-deck-server.js';
 import type { ArDisplayInfo, OpenArDisplayRequest, OpenArDisplayResult } from '../shared/xreal-types.js';
-import { isLikelyArDisplayLabel, pickArDisplay } from '../shared/ar-display-select.js';
+import { isLikelyArDisplayLabel, pickExternalArDisplay } from '../shared/ar-display-select.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -429,6 +429,86 @@ export function listDisplays(): ArDisplayInfo[] {
 }
 
 /**
+ * Reliably move an AR BrowserWindow onto `target` and make it fullscreen across
+ * macOS, Windows (including mixed-DPI setups like ROG Ally 150% + XREAL 100%),
+ * and Linux (KWin/X11).
+ *
+ * If the OS still snaps native/simple fullscreen back onto the primary display,
+ * automatically falls back to a frameless always-on-top window sized to exact
+ * `target.bounds` so it is guaranteed to stay on the external AR display.
+ */
+function placeArWindowOnDisplay(win: BrowserWindow, target: ArDisplayInfo): void {
+  if (win.isDestroyed()) return;
+  const b = target.bounds;
+
+  // Leave fullscreen first if moving from another display, otherwise OS ignores setBounds.
+  if (process.platform === 'darwin') {
+    if (win.isSimpleFullScreen()) win.setSimpleFullScreen(false);
+    if (win.isFullScreen()) win.setFullScreen(false);
+  } else if (win.isFullScreen()) {
+    win.setFullScreen(false);
+  }
+
+  // Place a small rectangle squarely inside target's bounds first so mixed-DPI
+  // Windows and X11/macOS assign the window to target's monitor before sizing.
+  const initW = Math.min(640, Math.max(320, b.width));
+  const initH = Math.min(360, Math.max(240, b.height));
+  const initRect = {
+    x: b.x + Math.floor((b.width - initW) / 2),
+    y: b.y + Math.floor((b.height - initH) / 2),
+    width: initW,
+    height: initH,
+  };
+
+  win.setBounds(initRect);
+  if (!win.isVisible()) win.show();
+  // Re-apply after show() (X11/KWin and macOS Spaces ignore pre-show moves) and
+  // twice for Windows WM_DPICHANGED cross-DPI monitor transitions.
+  win.setBounds(initRect);
+  win.setBounds(b);
+  win.setBounds(b);
+
+  setTimeout(() => {
+    if (win.isDestroyed()) return;
+    const curDisp = screen.getDisplayMatching(win.getBounds());
+    if (curDisp.id !== target.id) {
+      win.setBounds(initRect);
+      win.setBounds(b);
+      win.setBounds(b);
+    }
+
+    if (process.platform === 'darwin') {
+      win.setSimpleFullScreen(true);
+    } else {
+      win.setFullScreen(true);
+    }
+
+    // Verify after OS fullscreen animation/WM move: if the OS snapped fullscreen
+    // back onto the wrong monitor (e.g. primary display), recover with exact
+    // borderless target.bounds so the AR glasses always receive the view.
+    setTimeout(() => {
+      if (win.isDestroyed()) return;
+      const afterDisp = screen.getDisplayMatching(win.getBounds());
+      if (!target.isPrimary && afterDisp.id !== target.id) {
+        console.warn(
+          `[AR Display] Fullscreen snapped to display ${afterDisp.id} instead of target ${target.id} (${target.label}); using borderless exact bounds`,
+        );
+        if (process.platform === 'darwin') {
+          if (win.isSimpleFullScreen()) win.setSimpleFullScreen(false);
+          if (win.isFullScreen()) win.setFullScreen(false);
+        } else if (win.isFullScreen()) {
+          win.setFullScreen(false);
+        }
+        win.setBounds(initRect);
+        win.setBounds(b);
+        win.setBounds(b);
+        win.setAlwaysOnTop(true, 'screen-saver');
+      }
+    }, 200);
+  }, 120);
+}
+
+/**
  * Open (or relaunch) the 3D Sim World window fullscreen on an external AR
  * display (e.g. XREAL Air 2 Pro in 3840x1080 Full-SBS or 1920x1080 2D mode).
  *
@@ -436,9 +516,20 @@ export function listDisplays(): ArDisplayInfo[] {
  * never leaves an orphaned fullscreen window on next app launch.
  */
 export function openArDisplayWindow(req: OpenArDisplayRequest = {}): OpenArDisplayResult {
-  extendFocusGrace(3000);
   const displays = listDisplays();
-  const target = pickArDisplay(displays, { displayId: req.displayId }) ?? displays[0]!;
+  const target = pickExternalArDisplay(displays, { displayId: req.displayId });
+  if (!target) {
+    console.warn(`[AR Display] Projection refused: no external AR display detected (total displays=${displays.length})`);
+    return {
+      windowId: '',
+      display: displays[0]!,
+      error: '未偵測到外接 AR 眼鏡螢幕（請確認已連接且系統設為延伸顯示器）', // i18n-exempt
+    };
+  }
+  extendFocusGrace(3500);
+  console.log(
+    `[AR Display] Opening on display id=${target.id} label="${target.label}" primary=${target.isPrimary} bounds=${JSON.stringify(target.bounds)} (total displays=${displays.length}, req.displayId=${req.displayId ?? 'auto'})`,
+  );
 
   // Close any existing detached sim-world so we don't run two heavy WebGL scenes.
   // Delete from map BEFORE closing so its async 'closed' event cannot delete the new window.
@@ -489,17 +580,8 @@ export function openArDisplayWindow(req: OpenArDisplayRequest = {}): OpenArDispl
 
   win.once('ready-to-show', () => {
     if (win.isDestroyed()) return;
-    extendFocusGrace(3000);
-    win.setBounds(target.bounds);
-    win.show();
-    // On macOS, simple fullscreen avoids Mission Control Spaces animation and
-    // keeps the primary MacBook screen active for GCS even when "Displays have
-    // separate Spaces" is turned off.
-    if (process.platform === 'darwin') {
-      win.setSimpleFullScreen(true);
-    } else {
-      win.setFullScreen(true);
-    }
+    extendFocusGrace(3500);
+    placeArWindowOnDisplay(win, target);
   });
 
   win.webContents.on('render-process-gone', (_event, details) => {
@@ -522,24 +604,20 @@ export function openArDisplayWindow(req: OpenArDisplayRequest = {}): OpenArDispl
   detached.set(id, reg);
 
   let trackedDisplayId = target.id;
-  const trackedDisplayLabel = target.label;
+  let trackedDisplayLabel = target.label;
 
   const syncArBounds = () => {
     if (win.isDestroyed()) return;
-    extendFocusGrace(2500);
+    extendFocusGrace(3000);
     const all = listDisplays();
-    const matched = pickArDisplay(all, {
+    const matched = pickExternalArDisplay(all, {
       displayId: trackedDisplayId,
       displayLabel: trackedDisplayLabel,
     });
     if (!matched) return;
     trackedDisplayId = matched.id;
-    win.setBounds(matched.bounds);
-    if (process.platform === 'darwin') {
-      win.setSimpleFullScreen(true);
-    } else if (!win.isFullScreen()) {
-      win.setFullScreen(true);
-    }
+    trackedDisplayLabel = matched.label;
+    placeArWindowOnDisplay(win, matched);
   };
 
   const onDisplayMetricsChanged = (_event: Electron.Event, display: Electron.Display) => {
