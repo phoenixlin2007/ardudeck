@@ -47,9 +47,36 @@ const POLL_MS = 20;
 /** While nobody looks at the sticks or flies with them, only plugging in and out matters. */
 const IDLE_POLL_MS = 250;
 const DISARM_HOLD_MS = 1000;
+const RELAY_STALE_MS = 1000;
+
+interface RelayedGamepad {
+  id: string;
+  mapping: string;
+  axes: number[];
+  buttons: number[];
+}
 
 let vehicleFrameCount = 0;
 let vehicleFpsWindowStart = 0;
+let isMainWindow = false;
+/** True when Electron main process reports ANY ArduDeck window (main, 3D Sim World, AR, pop-out) is focused. */
+let appFocused = false;
+let relayedGamepads: RelayedGamepad[] | null = null;
+let relayedAt = 0;
+let focusUnsub: (() => void) | null = null;
+let relayUnsub: (() => void) | null = null;
+
+/** Test helper: reset cross-window focus & relay state between unit tests. */
+export function resetMultiWindowFocusForTest(): void {
+  isMainWindow = false;
+  appFocused = false;
+  relayedGamepads = null;
+  relayedAt = 0;
+  focusUnsub?.();
+  focusUnsub = null;
+  relayUnsub?.();
+  relayUnsub = null;
+}
 
 const EMPTY_DEVICE: RawDevice = { axes: [], buttons: [] };
 export const VIRTUAL_DEVICE_KEY = 'virtual';
@@ -109,13 +136,26 @@ function api(): Window['electronAPI'] | undefined {
   return typeof window === 'undefined' ? undefined : window.electronAPI;
 }
 
-/** Gamepads, HID devices and what USB reports, as one list with each controller once. */
-function readDevices(): LiveDevice[] {
-  const out: LiveDevice[] = [];
-  const pads = typeof navigator !== 'undefined' && navigator.getGamepads
-    ? Array.from(navigator.getGamepads()).filter((p): p is Gamepad => p != null)
-    : [];
-  const ids = new Set<string>();
+function readLocalGamepads(): RelayedGamepad[] {
+  if (typeof navigator === 'undefined' || !navigator.getGamepads) return [];
+  const out: RelayedGamepad[] = [];
+  for (const pad of navigator.getGamepads()) {
+    if (!pad) continue;
+    out.push({
+      id: pad.id,
+      mapping: pad.mapping,
+      axes: Array.from(pad.axes),
+      buttons: pad.buttons.map((b) => b.value || (b.pressed ? 1 : 0)),
+    });
+  }
+  return out;
+}
+
+function pushGamepadList(
+  pads: readonly RelayedGamepad[],
+  out: LiveDevice[],
+  ids: Set<string>,
+): void {
   for (const pad of pads) {
     const ident = identityFromGamepadId(pad.id);
     if (out.some((d) => d.key === ident.key)) continue;
@@ -125,9 +165,24 @@ function readDevices(): LiveDevice[] {
     if (ident.id) ids.add(ident.id);
     out.push({
       key: ident.key, name: match.name, layout: match.layout, typical: match.typical, awake: true, origin: 'gamepad',
-      axes: pad.axes, buttons: pad.buttons.map((b) => b.value || (b.pressed ? 1 : 0)),
+      axes: pad.axes, buttons: pad.buttons,
     });
   }
+}
+
+/** Gamepads, HID devices and what USB reports, as one list with each controller once. */
+function readDevices(): LiveDevice[] {
+  const out: LiveDevice[] = [];
+  const ids = new Set<string>();
+  const hasLocalFocus = typeof document === 'undefined' || document.hasFocus();
+  const hasFreshRelay = isMainWindow && appFocused && relayedGamepads !== null && Date.now() - relayedAt < RELAY_STALE_MS;
+  if (!hasLocalFocus && hasFreshRelay && relayedGamepads) {
+    // Prefer fresh gamepad axes/buttons relayed from the focused detached ArduDeck
+    // window (e.g. 3D Sim World / AR window), while keeping local pad presence as
+    // fallback until the detached document wakes up its Gamepad API on first touch.
+    pushGamepadList(relayedGamepads, out, ids);
+  }
+  pushGamepadList(readLocalGamepads(), out, ids);
   for (const h of hidSnapshots()) {
     if (out.some((d) => d.key === h.key) || ids.has(h.id)) continue;
     ids.add(h.id);
@@ -384,11 +439,36 @@ export const usePseudoTxStore = create<PseudoTxState>((set, get) => ({
     if (!sameInput(ch, st.channels)) patch.channels = ch;
     if (!sameDrives(drive.drives, st.drives)) patch.drives = drive.drives;
     if (Object.keys(patch).length) set(patch);
+    const hasLocalFocus = typeof document === 'undefined' || document.hasFocus();
+
+    // When a detached ArduDeck window (e.g. 3D Sim World / AR fullscreen) has OS focus,
+    // Chromium refreshes navigator.getGamepads() there instead of in the main window.
+    // Relay the live gamepad snapshot to the main window so vehicleControl & SITL RC
+    // keep running uninterrupted at 50Hz without frozen sticks.
+    if (!isMainWindow && hasLocalFocus && get().enabled && typeof api()?.sendGamepadRelay === 'function') {
+      api()!.sendGamepadRelay!(readLocalGamepads());
+    }
+
     if (!connected || !get().enabled) return;
 
     // Chromium stops refreshing gamepads for an unfocused window; on-screen sticks do not depend on that.
-    if (!virtualAxes && typeof document !== 'undefined' && !document.hasFocus()) {
+    // Treat focus on ANY ArduDeck window (e.g. 3D Sim World, AR display) as focused so
+    // vehicle control is only released when the user actually leaves ArduDeck.
+    const hasAppFocus = hasLocalFocus || (isMainWindow && appFocused);
+    if (!virtualAxes && !hasAppFocus) {
       if (get().vehicleControl) get().disableVehicleControl(i18nT('input:release.focusLost'));
+      return;
+    }
+
+    if (!virtualAxes && !hasLocalFocus) {
+      const hasFreshRelay = relayedGamepads !== null && Date.now() - relayedAt < RELAY_STALE_MS;
+      const hidOnly = awake.length > 0 && awake.every((d) => d.origin === 'hid');
+      if (!hasFreshRelay && !hidOnly) return;
+    }
+
+    // In a focused detached window that doesn't directly own vehicleControl, let the main
+    // window remain the single RC sender (using our relayed gamepads) to avoid duplicate frames.
+    if (!isMainWindow && !virtualAxes && !get().vehicleControl && typeof api()?.sendGamepadRelay === 'function') {
       return;
     }
 
@@ -718,10 +798,47 @@ onTrainerActive((active) => {
 /** Join the input to this window and start looking for controllers; call once per renderer. `main` marks the first window. */
 export function initPseudoTx({ main = false }: { main?: boolean } = {}): void {
   if (typeof window === 'undefined') return;
+  isMainWindow = main;
 
   // A flag left by a crash must not switch the sticks on at the next start; pop-outs join what is already on.
   if (main) writeEnabledFlag(false);
   else if (readEnabledFlag()) usePseudoTxStore.getState().enable();
+
+  focusUnsub?.();
+  relayUnsub?.();
+  focusUnsub = null;
+  relayUnsub = null;
+
+  const bridge = api();
+  if (bridge?.isAppFocused) {
+    void bridge.isAppFocused().then((focused) => { appFocused = Boolean(focused); }).catch(() => {});
+  } else if (typeof document !== 'undefined') {
+    appFocused = document.hasFocus();
+  }
+  if (bridge?.onAppFocusChanged) {
+    focusUnsub = bridge.onAppFocusChanged(({ focused }) => {
+      appFocused = Boolean(focused);
+      if (!appFocused) {
+        relayedGamepads = null;
+        relayedAt = 0;
+        // Promptly enforce focus-loss release when the user leaves ArduDeck completely.
+        if (usePseudoTxStore.getState().vehicleControl) {
+          usePseudoTxStore.getState().poll();
+        }
+      }
+    });
+  }
+  if (main && bridge?.onGamepadRelayUpdate) {
+    relayUnsub = bridge.onGamepadRelayUpdate((pads) => {
+      relayedGamepads = pads;
+      relayedAt = Date.now();
+    });
+  }
+  if (!main) {
+    window.addEventListener('focus', () => {
+      if (usePseudoTxStore.getState().enabled) usePseudoTxStore.getState().poll();
+    });
+  }
 
   startUsbPresence();
   void startHid().catch(() => {});

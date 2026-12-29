@@ -979,6 +979,14 @@ export const IPC_CHANNELS = {
   WINDOW_GET_DETACHED: 'window:get-detached',
   /** Focus the main window (used when the user wants to re-dock from a detached window). */
   WINDOW_FOCUS_MAIN: 'window:focus-main',
+  /** Query whether ANY ArduDeck BrowserWindow (main, 3D Sim World, AR, pop-out) currently has OS focus. */
+  APP_IS_FOCUSED: 'app:is-focused',
+  /** Push event: emitted when ArduDeck as a whole gains or loses OS focus across all its windows. */
+  APP_FOCUS_CHANGED: 'app:focus-changed',
+  /** Fire-and-forget relay: focused detached window sends fresh navigator.getGamepads() snapshot to main window. */
+  GAMEPAD_RELAY_SEND: 'input:gamepad-relay-send',
+  /** Push event to main window: latest gamepad snapshot from the currently focused detached ArduDeck window. */
+  GAMEPAD_RELAY_UPDATE: 'input:gamepad-relay-update',
   /** Push event: detached window opened (so the main window can update its UI badge). */
   WINDOW_DETACHED_OPENED: 'window:detached-opened',
   /** Push event: detached window closed. */

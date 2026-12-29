@@ -3148,6 +3148,23 @@ const api = {
     ipcRenderer.invoke(IPC_CHANNELS.WINDOW_GET_DETACHED),
   focusMainWindow: (): Promise<void> =>
     ipcRenderer.invoke(IPC_CHANNELS.WINDOW_FOCUS_MAIN),
+  isAppFocused: (): Promise<boolean> =>
+    ipcRenderer.invoke(IPC_CHANNELS.APP_IS_FOCUSED),
+  onAppFocusChanged: (callback: (payload: { focused: boolean }) => void): (() => void) => {
+    const handler = (_: unknown, payload: { focused: boolean }) => callback(payload);
+    ipcRenderer.on(IPC_CHANNELS.APP_FOCUS_CHANGED, handler);
+    return () => ipcRenderer.removeListener(IPC_CHANNELS.APP_FOCUS_CHANGED, handler);
+  },
+  sendGamepadRelay: (pads: Array<{ id: string; mapping: string; axes: number[]; buttons: number[] }>): void => {
+    ipcRenderer.send(IPC_CHANNELS.GAMEPAD_RELAY_SEND, pads);
+  },
+  onGamepadRelayUpdate: (
+    callback: (pads: Array<{ id: string; mapping: string; axes: number[]; buttons: number[] }>) => void,
+  ): (() => void) => {
+    const handler = (_: unknown, pads: Array<{ id: string; mapping: string; axes: number[]; buttons: number[] }>) => callback(pads);
+    ipcRenderer.on(IPC_CHANNELS.GAMEPAD_RELAY_UPDATE, handler);
+    return () => ipcRenderer.removeListener(IPC_CHANNELS.GAMEPAD_RELAY_UPDATE, handler);
+  },
   onDetachedWindowOpened: (callback: (info: DetachedWindowInfo) => void): (() => void) => {
     const handler = (_: unknown, info: DetachedWindowInfo) => callback(info);
     ipcRenderer.on(IPC_CHANNELS.WINDOW_DETACHED_OPENED, handler);

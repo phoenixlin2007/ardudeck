@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { usePseudoTxStore, preferredRcChannels, initPseudoTx } from './pseudo-tx-store';
+import { usePseudoTxStore, preferredRcChannels, initPseudoTx, resetMultiWindowFocusForTest } from './pseudo-tx-store';
 import { useConnectionStore } from './connection-store';
 import { RC_MID } from '../utils/pseudo-tx';
 import { configOf, withConfig } from '../input/controller-config';
@@ -29,6 +29,7 @@ describe('pseudo transmitter store', () => {
 
   afterEach(() => {
     usePseudoTxStore.getState().disable();
+    resetMultiWindowFocusForTest();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
@@ -193,6 +194,7 @@ describe('multi-window handover', () => {
 
   afterEach(() => {
     usePseudoTxStore.getState().disable();
+    resetMultiWindowFocusForTest();
     vi.unstubAllGlobals();
     vi.restoreAllMocks();
   });
@@ -245,6 +247,71 @@ describe('multi-window handover', () => {
     initPseudoTx();
     listeners.get('storage')!({ key: 'something.else', newValue: '1' } as StorageEvent);
     expect(usePseudoTxStore.getState().enabled).toBe(false);
+  });
+
+  it('keeps vehicleControl active and drives with relayed gamepads when focus moves to 3D Sim World', async () => {
+    let localFocus = true;
+    let onAppFocus: ((payload: { focused: boolean }) => void) | null = null;
+    let onRelay: ((pads: Array<{ id: string; mapping: string; axes: number[]; buttons: number[] }>) => void) | null = null;
+    const setChannels = vi.fn().mockResolvedValue({ success: true });
+    const release = vi.fn().mockResolvedValue({ success: true });
+    const store = new Map<string, string>();
+
+    vi.stubGlobal('window', {
+      electronAPI: {
+        ardupilotSitlRcSend: send,
+        ardupilotSitlRcStart: vi.fn().mockResolvedValue({ success: true }),
+        ardupilotSitlRcStop: vi.fn().mockResolvedValue({ success: true }),
+        rcOverrideSetChannels: setChannels,
+        rcOverrideRelease: release,
+        isAppFocused: vi.fn().mockResolvedValue(true),
+        onAppFocusChanged: (cb: (p: { focused: boolean }) => void) => { onAppFocus = cb; return () => {}; },
+        onGamepadRelayUpdate: (cb: (pads: Array<{ id: string; mapping: string; axes: number[]; buttons: number[] }>) => void) => { onRelay = cb; return () => {}; },
+      },
+      addEventListener: (name: string, fn: (e: StorageEvent) => void) => listeners.set(name, fn),
+    });
+    vi.stubGlobal('document', { hasFocus: () => localFocus });
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, v),
+    });
+
+    const { useConnectionStore } = await import('./connection-store');
+    const { resetRcArbiterForTest } = await import('../utils/rc-source-arbiter');
+    resetRcArbiterForTest();
+    useConnectionStore.setState({
+      connectionState: { ...useConnectionStore.getState().connectionState, isConnected: true, protocol: 'mavlink' },
+    });
+
+    initPseudoTx({ main: true });
+    usePseudoTxStore.setState({ settings: defaultInputSettings(), enabled: true, vehicleControl: false, vehicleSendError: null });
+    setPads([pad([0, 0, 0, 0])]);
+    usePseudoTxStore.getState().poll();
+    expect(usePseudoTxStore.getState().enableVehicleControl().ok).toBe(true);
+
+    // Focus moves to detached 3D Sim World: main window blurs, but app stays focused.
+    localFocus = false;
+    onAppFocus!({ focused: true });
+    setChannels.mockClear();
+    send.mockClear();
+
+    // Before first relay arrives, main pauses sending frozen sticks but does NOT drop vehicleControl.
+    usePseudoTxStore.getState().poll();
+    expect(usePseudoTxStore.getState().vehicleControl).toBe(true);
+    expect(release).not.toHaveBeenCalled();
+
+    // Detached 3D Sim World relays fresh stick deflection (roll full right = +1).
+    onRelay!([{ id: 'RadioMaster TX16S', mapping: '', axes: [1, 0, 0, 0], buttons: [] }]);
+    usePseudoTxStore.getState().poll();
+    expect(usePseudoTxStore.getState().vehicleControl).toBe(true);
+    expect(usePseudoTxStore.getState().channels[0]).toBe(2000);
+    expect(setChannels).toHaveBeenCalledTimes(1);
+    expect(send).toHaveBeenCalledTimes(1);
+
+    // User actually switches away from ArduDeck to another app -> safety release triggers.
+    onAppFocus!({ focused: false });
+    expect(usePseudoTxStore.getState().vehicleControl).toBe(false);
+    expect(release).toHaveBeenCalledTimes(1);
   });
 });
 

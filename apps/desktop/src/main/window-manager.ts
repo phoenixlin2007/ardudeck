@@ -10,7 +10,7 @@
  * multi-instance components like field graphs).
  */
 
-import { BrowserWindow, ipcMain, screen } from 'electron';
+import { app, BrowserWindow, ipcMain, screen } from 'electron';
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import Store from 'electron-store';
@@ -44,6 +44,40 @@ interface RegisteredWindow {
 
 let mainWindow: BrowserWindow | null = null;
 const detached = new Map<string, RegisteredWindow>();
+let appFocusTracked = false;
+let appFocusedState = false;
+let appBlurDebounce: ReturnType<typeof setTimeout> | null = null;
+
+function notifyAppFocus(focused: boolean): void {
+  if (focused === appFocusedState) return;
+  appFocusedState = focused;
+  broadcast(IPC_CHANNELS.APP_FOCUS_CHANGED, { focused });
+}
+
+function setupAppFocusTracking(): void {
+  if (appFocusTracked) return;
+  appFocusTracked = true;
+  appFocusedState = BrowserWindow.getFocusedWindow() !== null;
+
+  app.on('browser-window-focus', () => {
+    if (appBlurDebounce) {
+      clearTimeout(appBlurDebounce);
+      appBlurDebounce = null;
+    }
+    notifyAppFocus(true);
+  });
+
+  app.on('browser-window-blur', () => {
+    // Switching between two ArduDeck windows (e.g. Main -> 3D Sim World) briefly
+    // reports null focusedWindow on macOS/Windows. Debounce before declaring
+    // ArduDeck unfocused so joystick control stays uninterrupted across windows.
+    if (appBlurDebounce) clearTimeout(appBlurDebounce);
+    appBlurDebounce = setTimeout(() => {
+      appBlurDebounce = null;
+      notifyAppFocus(BrowserWindow.getFocusedWindow() !== null);
+    }, 150);
+  });
+}
 
 /**
  * Secondary windows are BrowserWindows we don't manage directly — typically
@@ -73,7 +107,12 @@ let pinnedIds = loadPinnedIds();
  */
 export function initWindowManager(main: BrowserWindow): void {
   mainWindow = main;
+  setupAppFocusTracking();
   main.on('closed', () => {
+    if (appBlurDebounce) {
+      clearTimeout(appBlurDebounce);
+      appBlurDebounce = null;
+    }
     // Tear down every detached window when the main window closes — they
     // don't make sense on their own (no IPC source).
     for (const reg of detached.values()) {
@@ -668,6 +707,14 @@ export function setupWindowManagerIpc(): void {
     if (mainWindow && !mainWindow.isDestroyed()) {
       if (mainWindow.isMinimized()) mainWindow.restore();
       mainWindow.focus();
+    }
+  });
+  ipcMain.handle(IPC_CHANNELS.APP_IS_FOCUSED, async () => {
+    return BrowserWindow.getFocusedWindow() !== null;
+  });
+  ipcMain.on(IPC_CHANNELS.GAMEPAD_RELAY_SEND, (event, pads: unknown) => {
+    if (isWindowSendable(mainWindow) && event.sender !== mainWindow.webContents) {
+      mainWindow.webContents.send(IPC_CHANNELS.GAMEPAD_RELAY_UPDATE, pads);
     }
   });
 
