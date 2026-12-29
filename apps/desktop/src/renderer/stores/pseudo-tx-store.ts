@@ -440,6 +440,11 @@ export const usePseudoTxStore = create<PseudoTxState>((set, get) => ({
     if (!sameDrives(drive.drives, st.drives)) patch.drives = drive.drives;
     if (Object.keys(patch).length) set(patch);
     const hasLocalFocus = typeof document === 'undefined' || document.hasFocus();
+    // If our own window currently has focus and Electron focus tracking is wired,
+    // keep appFocused synced true so a missed boot-time IPC event never leaves it stale.
+    if (hasLocalFocus && isMainWindow && typeof api()?.onAppFocusChanged === 'function') {
+      appFocused = true;
+    }
 
     // When a detached ArduDeck window (e.g. 3D Sim World / AR fullscreen) has OS focus,
     // Chromium refreshes navigator.getGamepads() there instead of in the main window.
@@ -830,15 +835,16 @@ export function initPseudoTx({ main = false }: { main?: boolean } = {}): void {
   }
   if (main && bridge?.onGamepadRelayUpdate) {
     relayUnsub = bridge.onGamepadRelayUpdate((pads) => {
+      // Receiving live gamepad frames from another focused ArduDeck window proves the app is focused.
+      appFocused = true;
       relayedGamepads = pads;
       relayedAt = Date.now();
     });
   }
-  if (!main) {
-    window.addEventListener('focus', () => {
-      if (usePseudoTxStore.getState().enabled) usePseudoTxStore.getState().poll();
-    });
-  }
+  window.addEventListener('focus', () => {
+    if (main && bridge?.onAppFocusChanged) appFocused = true;
+    if (!main && usePseudoTxStore.getState().enabled) usePseudoTxStore.getState().poll();
+  });
 
   startUsbPresence();
   void startHid().catch(() => {});

@@ -47,35 +47,62 @@ const detached = new Map<string, RegisteredWindow>();
 let appFocusTracked = false;
 let appFocusedState = false;
 let appBlurDebounce: ReturnType<typeof setTimeout> | null = null;
+let focusTransitionGraceUntil = 0;
 
-function notifyAppFocus(focused: boolean): void {
-  if (focused === appFocusedState) return;
+function isAnyAppWindowFocused(): boolean {
+  if (BrowserWindow.getFocusedWindow() !== null) return true;
+  return getAllWindows().some((w) => !w.isDestroyed() && w.isFocused());
+}
+
+function notifyAppFocus(focused: boolean, force = false): void {
+  if (!force && focused === appFocusedState) return;
   appFocusedState = focused;
   broadcast(IPC_CHANNELS.APP_FOCUS_CHANGED, { focused });
+}
+
+function extendFocusGrace(ms = 2500): void {
+  focusTransitionGraceUntil = Math.max(focusTransitionGraceUntil, Date.now() + ms);
+  if (appBlurDebounce) {
+    clearTimeout(appBlurDebounce);
+    appBlurDebounce = null;
+  }
+  notifyAppFocus(true, true);
+}
+
+function scheduleBlurCheck(): void {
+  if (appBlurDebounce) clearTimeout(appBlurDebounce);
+  const remainingGrace = Math.max(0, focusTransitionGraceUntil - Date.now());
+  const delay = Math.max(400, remainingGrace + 100);
+  appBlurDebounce = setTimeout(() => {
+    appBlurDebounce = null;
+    if (Date.now() < focusTransitionGraceUntil) {
+      scheduleBlurCheck();
+      return;
+    }
+    notifyAppFocus(isAnyAppWindowFocused());
+  }, delay);
 }
 
 function setupAppFocusTracking(): void {
   if (appFocusTracked) return;
   appFocusTracked = true;
-  appFocusedState = BrowserWindow.getFocusedWindow() !== null;
+  appFocusedState = isAnyAppWindowFocused();
 
   app.on('browser-window-focus', () => {
     if (appBlurDebounce) {
       clearTimeout(appBlurDebounce);
       appBlurDebounce = null;
     }
-    notifyAppFocus(true);
+    // Always broadcast true on focus so a renderer that booted behind the splash
+    // window never stays stuck with stale appFocused = false.
+    notifyAppFocus(true, true);
   });
 
   app.on('browser-window-blur', () => {
-    // Switching between two ArduDeck windows (e.g. Main -> 3D Sim World) briefly
-    // reports null focusedWindow on macOS/Windows. Debounce before declaring
-    // ArduDeck unfocused so joystick control stays uninterrupted across windows.
-    if (appBlurDebounce) clearTimeout(appBlurDebounce);
-    appBlurDebounce = setTimeout(() => {
-      appBlurDebounce = null;
-      notifyAppFocus(BrowserWindow.getFocusedWindow() !== null);
-    }, 150);
+    // Switching between ArduDeck windows or entering fullscreen on an external
+    // AR display (XREAL) briefly reports no focused window. Wait out both normal
+    // switch jitter and any active AR/detached transition grace window.
+    scheduleBlurCheck();
   });
 }
 
@@ -108,6 +135,11 @@ let pinnedIds = loadPinnedIds();
 export function initWindowManager(main: BrowserWindow): void {
   mainWindow = main;
   setupAppFocusTracking();
+  main.webContents.on('did-finish-load', () => {
+    if (isWindowSendable(main)) {
+      main.webContents.send(IPC_CHANNELS.APP_FOCUS_CHANGED, { focused: isAnyAppWindowFocused() });
+    }
+  });
   main.on('closed', () => {
     if (appBlurDebounce) {
       clearTimeout(appBlurDebounce);
@@ -252,6 +284,7 @@ export function preloadPath(): string {
 }
 
 export function openDetachedWindow(req: OpenDetachedRequest): string {
+  extendFocusGrace(2000);
   const id = buildWindowId(req.componentId, req.instance);
   const existing = detached.get(id);
   if (existing && !existing.win.isDestroyed()) {
@@ -403,6 +436,8 @@ export function listDisplays(): ArDisplayInfo[] {
  * never leaves an orphaned fullscreen window on next app launch.
  */
 export function openArDisplayWindow(req: OpenArDisplayRequest = {}): OpenArDisplayResult {
+  extendFocusGrace(3000);
+  const mainWasFocused = Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isFocused());
   const displays = listDisplays();
   const target = pickArDisplay(displays, { displayId: req.displayId }) ?? displays[0]!;
 
@@ -455,15 +490,27 @@ export function openArDisplayWindow(req: OpenArDisplayRequest = {}): OpenArDispl
 
   win.once('ready-to-show', () => {
     if (win.isDestroyed()) return;
+    extendFocusGrace(3000);
     win.setBounds(target.bounds);
-    win.show();
     // On macOS, simple fullscreen avoids Mission Control Spaces animation and
     // keeps the primary MacBook screen active for GCS even when "Displays have
-    // separate Spaces" is turned off.
+    // separate Spaces" is turned off. Use showInactive() on external displays
+    // so projecting to AR glasses does not steal focus from the main GCS window.
     if (process.platform === 'darwin') {
+      if (!target.isPrimary) win.showInactive();
+      else win.show();
       win.setSimpleFullScreen(true);
     } else {
+      if (!target.isPrimary) win.showInactive();
+      else win.show();
       win.setFullScreen(true);
+    }
+    if (mainWasFocused && !target.isPrimary && mainWindow && !mainWindow.isDestroyed()) {
+      setTimeout(() => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.focus();
+        }
+      }, 150);
     }
   });
 
@@ -491,6 +538,7 @@ export function openArDisplayWindow(req: OpenArDisplayRequest = {}): OpenArDispl
 
   const syncArBounds = () => {
     if (win.isDestroyed()) return;
+    extendFocusGrace(2500);
     const all = listDisplays();
     const matched = pickArDisplay(all, {
       displayId: trackedDisplayId,
@@ -704,13 +752,14 @@ export function setupWindowManagerIpc(): void {
     return listDetachedWindows();
   });
   ipcMain.handle(IPC_CHANNELS.WINDOW_FOCUS_MAIN, async () => {
+    extendFocusGrace(1500);
     if (mainWindow && !mainWindow.isDestroyed()) {
       if (mainWindow.isMinimized()) mainWindow.restore();
       mainWindow.focus();
     }
   });
   ipcMain.handle(IPC_CHANNELS.APP_IS_FOCUSED, async () => {
-    return BrowserWindow.getFocusedWindow() !== null;
+    return isAnyAppWindowFocused();
   });
   ipcMain.on(IPC_CHANNELS.GAMEPAD_RELAY_SEND, (event, pads: unknown) => {
     if (isWindowSendable(mainWindow) && event.sender !== mainWindow.webContents) {

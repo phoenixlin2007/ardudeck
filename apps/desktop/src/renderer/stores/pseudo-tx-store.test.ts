@@ -313,6 +313,58 @@ describe('multi-window handover', () => {
     expect(usePseudoTxStore.getState().vehicleControl).toBe(false);
     expect(release).toHaveBeenCalledTimes(1);
   });
+
+  it('keeps vehicleControl active even when boot-time isAppFocused resolved false behind splash', async () => {
+    let localFocus = true;
+    let onAppFocus: ((payload: { focused: boolean }) => void) | null = null;
+    const setChannels = vi.fn().mockResolvedValue({ success: true });
+    const release = vi.fn().mockResolvedValue({ success: true });
+    const store = new Map<string, string>();
+
+    vi.stubGlobal('window', {
+      electronAPI: {
+        ardupilotSitlRcSend: send,
+        ardupilotSitlRcStart: vi.fn().mockResolvedValue({ success: true }),
+        ardupilotSitlRcStop: vi.fn().mockResolvedValue({ success: true }),
+        rcOverrideSetChannels: setChannels,
+        rcOverrideRelease: release,
+        isAppFocused: vi.fn().mockResolvedValue(false),
+        onAppFocusChanged: (cb: (p: { focused: boolean }) => void) => { onAppFocus = cb; return () => {}; },
+        onGamepadRelayUpdate: vi.fn().mockReturnValue(() => {}),
+      },
+      addEventListener: (name: string, fn: (e: StorageEvent) => void) => listeners.set(name, fn),
+    });
+    vi.stubGlobal('document', { hasFocus: () => localFocus });
+    vi.stubGlobal('localStorage', {
+      getItem: (k: string) => store.get(k) ?? null,
+      setItem: (k: string, v: string) => void store.set(k, v),
+    });
+
+    const { useConnectionStore } = await import('./connection-store');
+    const { resetRcArbiterForTest } = await import('../utils/rc-source-arbiter');
+    resetRcArbiterForTest();
+    useConnectionStore.setState({
+      connectionState: { ...useConnectionStore.getState().connectionState, isConnected: true, protocol: 'mavlink' },
+    });
+
+    initPseudoTx({ main: true });
+    await Promise.resolve(); // let boot-time isAppFocused=false settle
+    usePseudoTxStore.setState({ settings: defaultInputSettings(), enabled: true, vehicleControl: false, vehicleSendError: null });
+    setPads([pad([0, 0, 0, 0])]);
+    usePseudoTxStore.getState().poll(); // localFocus=true heals appFocused=true
+    expect(usePseudoTxStore.getState().enableVehicleControl().ok).toBe(true);
+
+    // Projecting to AR glasses briefly blurs main window without main process sending focus=false.
+    localFocus = false;
+    usePseudoTxStore.getState().poll();
+    expect(usePseudoTxStore.getState().vehicleControl).toBe(true);
+    expect(release).not.toHaveBeenCalled();
+
+    // Only when main process explicitly reports focus=false does safety release fire.
+    onAppFocus!({ focused: false });
+    expect(usePseudoTxStore.getState().vehicleControl).toBe(false);
+    expect(release).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('joystick controls vehicle', () => {
