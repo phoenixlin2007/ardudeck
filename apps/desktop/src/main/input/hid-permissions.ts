@@ -1,4 +1,5 @@
-import { session } from 'electron';
+import { ipcMain, session, shell, systemPreferences } from 'electron';
+import { IPC_CHANNELS } from '../../shared/ipc-channels.js';
 
 // HID usage pages a flight controller can live on: Generic Desktop (sticks, pads) and Simulation (throttles, pedals).
 const GENERIC_DESKTOP = 0x01;
@@ -27,9 +28,73 @@ function isGameController(collections: HidCollection[] | undefined): boolean {
 }
 
 /** Lets ArduDeck's own pages read controllers & XREAL AR glasses over WebHID without a browser chooser, and see which ones are on USB. */
+let micIpcRegistered = false;
+
 export function setupHidPermissions(): void {
   const ses = session.defaultSession;
   const selectedXrealIdsByFrame = new Map<string, Set<string>>();
+
+  if (!micIpcRegistered) {
+    micIpcRegistered = true;
+    ipcMain.handle(IPC_CHANNELS.AI_ENSURE_MIC_PERMISSION, async () => {
+      if (process.platform === 'darwin') {
+        const status = systemPreferences.getMediaAccessStatus('microphone');
+        console.log(`[AI Mic] macOS microphone access status: ${status}`);
+        if (status === 'granted') {
+          return { granted: true, status };
+        }
+        if (status === 'not-determined') {
+          const granted = await systemPreferences.askForMediaAccess('microphone');
+          console.log(`[AI Mic] macOS askForMediaAccess result: ${granted}`);
+          return {
+            granted,
+            status: granted ? 'granted' : 'denied',
+            canOpenSettings: !granted,
+          };
+        }
+        return { granted: false, status, canOpenSettings: true };
+      }
+      return { granted: true, status: 'granted', canOpenSettings: process.platform === 'win32' };
+    });
+
+    ipcMain.handle(IPC_CHANNELS.AI_OPEN_MIC_SETTINGS, async () => {
+      try {
+        if (process.platform === 'darwin') {
+          await shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone');
+          return true;
+        }
+        if (process.platform === 'win32') {
+          await shell.openExternal('ms-settings:privacy-microphone');
+          return true;
+        }
+        return false;
+      } catch {
+        return false;
+      }
+    });
+  }
+
+  // Allow microphone capture (audio-only `media` permission) for ArduDeck's
+  // own pages so the AI Assistant push-to-talk voice feature works across
+  // macOS, Windows, and Linux/SteamOS without silent rejection.
+  ses.setPermissionCheckHandler((webContents, permission, requestingOrigin, details) => {
+    const origin = requestingOrigin || webContents?.getURL() || '';
+    if (permission === 'media' && isOwnPage(origin)) {
+      const mediaType = (details as { mediaType?: string } | undefined)?.mediaType;
+      return !mediaType || mediaType === 'audio';
+    }
+    return true;
+  });
+  ses.setPermissionRequestHandler((webContents, permission, callback, details) => {
+    const origin = details.requestingUrl || webContents?.getURL() || '';
+    if (permission === 'media') {
+      const mediaTypes = (details as { mediaTypes?: string[] } | undefined)?.mediaTypes;
+      const audioOnly = !mediaTypes || mediaTypes.every((m) => m === 'audio');
+      callback(isOwnPage(origin) && (audioOnly || mediaTypes.includes('video')));
+      return;
+    }
+    callback(true);
+  });
 
   ses.setDevicePermissionHandler((details) => details.deviceType === 'hid' || (details.deviceType === 'usb' && isOwnPage(details.origin)));
   ses.on('select-hid-device', (event, details, callback) => {

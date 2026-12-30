@@ -15584,6 +15584,97 @@ export function setupIpcHandlers(mainWindow: BrowserWindow): void {
     }
   });
 
+  // Push-to-talk speech-to-text via Gemini multimodal audio input.
+  // Keeps the Gemini API key in main and biases transcription toward aviation &
+  // ArduPilot/PX4 terminology in Traditional Chinese + English.
+  ipcMain.handle(IPC_CHANNELS.AI_TRANSCRIBE_AUDIO, async (_, args: {
+    audioBase64: string;
+    mimeType: string;
+    model?: string;
+  }): Promise<{ success: boolean; text?: string; error?: string }> => {
+    const apiKey = getApiKey('ai-gemini');
+    if (!apiKey) {
+      return { success: false, error: '語音辨識需要 Gemini API Key，請先點擊右上角設定輸入 Gemini Key。' }; // i18n-exempt
+    }
+    const base64 = typeof args?.audioBase64 === 'string' ? args.audioBase64.trim() : '';
+    if (!base64) {
+      return { success: false, error: '沒有收到有效的錄音資料。' }; // i18n-exempt
+    }
+    // Guard against accidental oversized uploads (~10 MB base64 ≈ ~7.5 MB audio).
+    if (base64.length > 10 * 1024 * 1024) {
+      return { success: false, error: '錄音檔案過大，請縮短發言時間後再試。' }; // i18n-exempt
+    }
+    const mimeType = typeof args?.mimeType === 'string' && args.mimeType.startsWith('audio/')
+      ? args.mimeType.split(';')[0]!.trim()
+      : 'audio/wav';
+    const modelId = resolveGeminiModel(args.model || 'gemini-4-hydrogen');
+    const prompt = [
+      '請將這段無人機地面站（ArduDeck GCS）操作員的語音逐字轉寫成文字。',
+      '規則：',
+      '1. 只輸出轉寫結果本身，不要加任何說明、引號、時間戳記或回覆。',
+      '2. 保留繁體中文與英文飛控術語（例如 TAKEOFF、GUIDED、LOITER、RTL、LAND、AUTO、STABILIZE、FBWA、QHover、SITL、MAVLink、Pre-Arm、EKF、GPS、101、中正紀念堂）。',
+      '3. 數字高度／距離請用阿拉伯數字（例如「一百米」寫成「100 米」）。',
+      '4. 只有當音訊完全沒有任何人聲時，才只輸出 [SILENCE]。',
+    ].join('\n');
+
+    try {
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelId)}:generateContent`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'x-goog-api-key': apiKey,
+          },
+          body: JSON.stringify({
+            contents: [
+              {
+                role: 'user',
+                parts: [
+                  { inlineData: { mimeType, data: base64 } },
+                  { text: prompt },
+                ],
+              },
+            ],
+            generationConfig: {
+              temperature: 0,
+              maxOutputTokens: 2048,
+              thinkingConfig: { thinkingLevel: 'minimal' },
+            },
+          }),
+        },
+      );
+      if (!res.ok) {
+        const body = await res.text();
+        return { success: false, error: `語音辨識失敗 (${modelId}) HTTP ${res.status}: ${body}` }; // i18n-exempt
+      }
+      const json = await res.json() as {
+        candidates?: Array<{
+          content?: { parts?: Array<{ text?: string; thought?: boolean }> };
+          finishReason?: string;
+        }>;
+      };
+      const candidate = json.candidates?.[0];
+      const parts = candidate?.content?.parts ?? [];
+      const rawText = parts
+        .filter((p) => !p.thought && typeof p.text === 'string')
+        .map((p) => p.text ?? '')
+        .join('')
+        .trim();
+      console.log(
+        `[AI Voice] model=${modelId} mime=${mimeType} b64Len=${base64.length} finish=${candidate?.finishReason ?? 'none'} parts=${parts.length} textLen=${rawText.length}`,
+      );
+      const text = rawText === '[SILENCE]' ? '' : rawText;
+      if (!text && candidate?.finishReason === 'MAX_TOKENS') {
+        return { success: false, error: '語音辨識輸出逾限，請重試一次。' }; // i18n-exempt
+      }
+      return { success: true, text };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      return { success: false, error: msg };
+    }
+  });
+
   // ─── AI Chat Persistence ────────────────────────────────────────────────────
 
   ipcMain.handle(IPC_CHANNELS.LOG_CHAT_SAVE, (_, args: {

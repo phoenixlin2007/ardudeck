@@ -218,6 +218,9 @@
       "gatekeeperAssess": false,
       "entitlements": "codesign/entitlements.mac.plist",
       "entitlementsInherit": "codesign/entitlements.mac.inherit.plist",
+      "extendInfo": {
+        "NSMicrophoneUsageDescription": "ArduDeck uses the microphone for push-to-talk voice commands with the AI Flight Assistant."
+      },
       "notarize": false,
       "target": [
         "dmg",

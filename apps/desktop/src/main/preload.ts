@@ -1369,6 +1369,22 @@ const api = {
   }): Promise<{ success: boolean; parts?: unknown[]; finishReason?: string; error?: string }> =>
     ipcRenderer.invoke(IPC_CHANNELS.LOG_AI_GEMINI_TOOL, args),
 
+  /** Transcribe push-to-talk audio clip via Gemini multimodal API. API key stays in main. */
+  aiTranscribeAudio: (args: {
+    audioBase64: string;
+    mimeType: string;
+    model?: string;
+  }): Promise<{ success: boolean; text?: string; error?: string }> =>
+    ipcRenderer.invoke(IPC_CHANNELS.AI_TRANSCRIBE_AUDIO, args),
+
+  /** Check or request native OS microphone permission (triggers macOS TCC dialog). */
+  ensureMicrophonePermission: (): Promise<{ granted: boolean; status: string; canOpenSettings?: boolean }> =>
+    ipcRenderer.invoke(IPC_CHANNELS.AI_ENSURE_MIC_PERMISSION),
+
+  /** Open OS microphone privacy settings page directly. */
+  openMicrophoneSettings: (): Promise<boolean> =>
+    ipcRenderer.invoke(IPC_CHANNELS.AI_OPEN_MIC_SETTINGS),
+
   logChatSave: (args: {
     logPath: string;
     messages: { role: string; content: string }[];

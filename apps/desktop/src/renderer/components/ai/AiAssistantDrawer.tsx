@@ -3,11 +3,14 @@ import {
   Bot,
   Check,
   Loader2,
+  Mic,
   Send,
   Settings2,
   Sparkles,
   Square,
   Trash2,
+  Volume2,
+  VolumeX,
   X,
   AlertTriangle,
   MapPin,
@@ -29,6 +32,13 @@ import {
 } from '../../ai-tools/gemini-agent';
 import { buildTakeoffProcedureSummary } from '../../ai-tools/navigation-tools';
 import { runAiTool } from '../../ai-tools/run';
+import {
+  isTtsSupported,
+  speakText,
+  stopSpeaking,
+  VoiceRecorder,
+  type RecordedAudioClip,
+} from '../../ai-tools/voice-controller';
 import { useAiAssistantStore, type AiToolBadge } from '../../stores/ai-assistant-store';
 import { useArduPilotSitlStore } from '../../stores/ardupilot-sitl-store';
 import { useConnectionStore } from '../../stores/connection-store';
@@ -81,6 +91,29 @@ const CLAUDE_TOOL_DEFS = AI_TOOLS.map((tool) => ({
   input_schema: aiToolInputSchema(tool),
 }));
 
+const TTS_STORAGE_KEY = 'ardudeck.ai.ttsEnabled';
+const AUTO_SEND_STORAGE_KEY = 'ardudeck.ai.voiceAutoSend';
+const MIC_DEVICE_STORAGE_KEY = 'ardudeck.ai.micDeviceId';
+
+function readBoolPref(key: string, fallback: boolean): boolean {
+  try {
+    const v = localStorage.getItem(key);
+    if (v === '1') return true;
+    if (v === '0') return false;
+  } catch {
+    // ignore
+  }
+  return fallback;
+}
+
+function writeBoolPref(key: string, value: boolean): void {
+  try {
+    localStorage.setItem(key, value ? '1' : '0');
+  } catch {
+    // ignore
+  }
+}
+
 export function AiAssistantDrawer(): JSX.Element | null {
   const isOpen = useAiAssistantStore((s) => s.isOpen);
   const isBusy = useAiAssistantStore((s) => s.isBusy);
@@ -123,20 +156,57 @@ export function AiAssistantDrawer(): JSX.Element | null {
   const [hasKey, setHasKey] = useState(false);
   const [keyDraft, setKeyDraft] = useState('');
   const [savingKey, setSavingKey] = useState(false);
+  const [isRecording, setIsRecording] = useState(false);
+  const [isTranscribing, setIsTranscribing] = useState(false);
+  const [voiceLevel, setVoiceLevel] = useState(0);
+  const [voiceElapsedMs, setVoiceElapsedMs] = useState(0);
+  const [ttsEnabled, setTtsEnabled] = useState(() => isTtsSupported() && readBoolPref(TTS_STORAGE_KEY, true));
+  const [voiceAutoSend, setVoiceAutoSend] = useState(() => readBoolPref(AUTO_SEND_STORAGE_KEY, true));
+  const [micDevices, setMicDevices] = useState<Array<{ deviceId: string; label: string }>>([]);
+  const [selectedMicId, setSelectedMicId] = useState<string>(() => {
+    try {
+      return localStorage.getItem(MIC_DEVICE_STORAGE_KEY) ?? '';
+    } catch {
+      return '';
+    }
+  });
+  const [isSpeaking, setIsSpeaking] = useState(false);
   const cancelRef = useRef<{ cancelled: boolean } | null>(null);
+  const recorderRef = useRef<VoiceRecorder | null>(null);
+  const lastSpokenMsgIdRef = useRef<string | null>(null);
+  const lastSpokenCardIdRef = useRef<string | null>(null);
+  const toggleVoiceRef = useRef<() => void>(() => {});
   const listEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
 
-  // Global keyboard shortcut: Cmd/Ctrl + J toggles the AI Assistant from anywhere.
+  // Global keyboard shortcuts:
+  // - Cmd/Ctrl + J: toggle AI Assistant drawer
+  // - Cmd/Ctrl + Shift + M: toggle Push-to-Talk voice recording from anywhere
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'j') {
         e.preventDefault();
         useAiAssistantStore.getState().toggle();
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'm') {
+        e.preventDefault();
+        if (!useAiAssistantStore.getState().isOpen) {
+          useAiAssistantStore.getState().open();
+        }
+        toggleVoiceRef.current();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  // Cleanup active mic capture & TTS if drawer unmounts.
+  useEffect(() => {
+    return () => {
+      recorderRef.current?.cancel();
+      stopSpeaking();
+    };
   }, []);
 
   // Load key presence when drawer opens or provider switches.
@@ -151,6 +221,32 @@ export function AiAssistantDrawer(): JSX.Element | null {
     }).catch(() => {});
     return () => { active = false; };
   }, [isOpen, aiProvider]);
+
+  // Refresh available audio input devices whenever drawer/settings opens.
+  useEffect(() => {
+    if (!isOpen || !navigator.mediaDevices?.enumerateDevices) return;
+    let active = true;
+    const loadMics = () => {
+      void navigator.mediaDevices.enumerateDevices()
+        .then((list) => {
+          if (!active) return;
+          const inputs = list
+            .filter((d) => d.kind === 'audioinput')
+            .map((d, idx) => ({
+              deviceId: d.deviceId,
+              label: d.label || `麥克風 ${idx + 1}`,
+            }));
+          setMicDevices(inputs);
+        })
+        .catch(() => {});
+    };
+    loadMics();
+    navigator.mediaDevices.addEventListener?.('devicechange', loadMics);
+    return () => {
+      active = false;
+      navigator.mediaDevices.removeEventListener?.('devicechange', loadMics);
+    };
+  }, [isOpen, showSettings, isRecording]);
 
   useEffect(() => {
     if (isOpen) {
@@ -206,6 +302,12 @@ export function AiAssistantDrawer(): JSX.Element | null {
 
   const handleStop = useCallback(() => {
     if (cancelRef.current) cancelRef.current.cancelled = true;
+    recorderRef.current?.cancel();
+    setIsRecording(false);
+    setVoiceLevel(0);
+    setVoiceElapsedMs(0);
+    stopSpeaking();
+    setIsSpeaking(false);
     const st = useAiAssistantStore.getState();
     if (st.pendingGoto) st.resolvePendingGoto({ action: 'cancel' });
     if (st.pendingTakeoff) st.resolvePendingTakeoff({ action: 'cancel' });
@@ -213,6 +315,24 @@ export function AiAssistantDrawer(): JSX.Element | null {
     st.setTakeoffProgress(null);
     st.setBusy(false);
     st.setActiveTools([]);
+  }, []);
+
+  const handleToggleTts = useCallback(() => {
+    if (!isTtsSupported()) return;
+    setTtsEnabled((prev) => {
+      const next = !prev;
+      writeBoolPref(TTS_STORAGE_KEY, next);
+      if (!next) {
+        stopSpeaking();
+        setIsSpeaking(false);
+      }
+      return next;
+    });
+  }, []);
+
+  const handleToggleAutoSend = useCallback((next: boolean) => {
+    setVoiceAutoSend(next);
+    writeBoolPref(AUTO_SEND_STORAGE_KEY, next);
   }, []);
 
   const sendPrompt = useCallback(async (rawText: string) => {
@@ -338,6 +458,150 @@ export function AiAssistantDrawer(): JSX.Element | null {
     }
   }, [aiProvider, geminiModel, geminiThinkingLevel, hasKey]);
 
+  const transcribeClip = useCallback(async (clip: RecordedAudioClip | null, recError?: string) => {
+    setIsRecording(false);
+    setVoiceLevel(0);
+    setVoiceElapsedMs(0);
+    const st = useAiAssistantStore.getState();
+    if (recError) {
+      st.setError(recError);
+      return;
+    }
+    if (!clip) {
+      st.setError('錄音時間太短或未收到聲音，請再說一次。'); // i18n-exempt
+      return;
+    }
+    if (clip.peak !== null && clip.peak < 0.002) {
+      const devName = clip.deviceLabel || '系統預設麥克風';
+      st.setError(`麥克風「${devName}」收音為靜音（peak=${clip.peak.toFixed(4)}），請到右上角設定切換輸入裝置或確認權限。`); // i18n-exempt
+      return;
+    }
+    const transcribe = window.electronAPI?.aiTranscribeAudio;
+    if (!transcribe) {
+      st.setError('語音辨識介面不可用。'); // i18n-exempt
+      return;
+    }
+    setIsTranscribing(true);
+    st.setError(null);
+    try {
+      const res = await transcribe({
+        audioBase64: clip.audioBase64,
+        mimeType: clip.mimeType,
+        model: aiProvider === 'gemini' ? geminiModel : 'gemini-4-hydrogen',
+      });
+      if (!res.success) {
+        st.setError(res.error ?? '語音辨識失敗'); // i18n-exempt
+        return;
+      }
+      const text = (res.text ?? '').trim();
+      if (!text) {
+        st.setError('未能辨識出語音內容，請靠近麥克風再試一次。'); // i18n-exempt
+        return;
+      }
+      if (voiceAutoSend) {
+        void sendPrompt(text);
+      } else {
+        setInput((prev) => (prev.trim() ? `${prev.trim()} ${text}` : text));
+        setTimeout(() => inputRef.current?.focus(), 30);
+      }
+    } catch (err) {
+      st.setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setIsTranscribing(false);
+    }
+  }, [aiProvider, geminiModel, sendPrompt, voiceAutoSend]);
+
+  const handleToggleVoice = useCallback(async () => {
+    if (isTranscribing) return;
+    const st = useAiAssistantStore.getState();
+    if (isRecording) {
+      const rec = recorderRef.current;
+      if (!rec) {
+        setIsRecording(false);
+        return;
+      }
+      try {
+        const clip = await rec.stop();
+        await transcribeClip(clip);
+      } catch (err) {
+        setIsRecording(false);
+        setVoiceLevel(0);
+        setVoiceElapsedMs(0);
+        st.setError(err instanceof Error ? err.message : String(err));
+      }
+      return;
+    }
+    if (st.isBusy) return;
+    stopSpeaking();
+    setIsSpeaking(false);
+    st.setError(null);
+    const rec = recorderRef.current ?? new VoiceRecorder();
+    recorderRef.current = rec;
+    try {
+      setVoiceElapsedMs(0);
+      setVoiceLevel(0);
+      await rec.start({
+        deviceId: selectedMicId || null,
+        onLevel: setVoiceLevel,
+        onElapsedMs: setVoiceElapsedMs,
+        onAutoStop: (clip, err) => {
+          void transcribeClip(clip, err);
+        },
+      });
+      setIsRecording(true);
+    } catch (err) {
+      setIsRecording(false);
+      st.setError(err instanceof Error ? err.message : String(err));
+    }
+  }, [isRecording, isTranscribing, selectedMicId, transcribeClip]);
+
+  const handleCancelVoice = useCallback(() => {
+    recorderRef.current?.cancel();
+    setIsRecording(false);
+    setVoiceLevel(0);
+    setVoiceElapsedMs(0);
+  }, []);
+
+  toggleVoiceRef.current = () => {
+    void handleToggleVoice();
+  };
+
+  // Speak new assistant messages aloud when TTS readback is enabled.
+  useEffect(() => {
+    if (!ttsEnabled || messages.length === 0) return;
+    const last = messages[messages.length - 1]!;
+    if (last.role !== 'assistant' || last.id === lastSpokenMsgIdRef.current) return;
+    lastSpokenMsgIdRef.current = last.id;
+    setIsSpeaking(true);
+    const started = speakText(last.content, () => setIsSpeaking(false));
+    if (!started) setIsSpeaking(false);
+  }, [messages, ttsEnabled]);
+
+  // Speak a brief safety alert whenever a confirmation card pops up.
+  useEffect(() => {
+    if (!ttsEnabled) return;
+    if (pendingTakeoff && pendingTakeoff.id !== lastSpokenCardIdRef.current) {
+      lastSpokenCardIdRef.current = pendingTakeoff.id;
+      setIsSpeaking(true);
+      const ok = speakText(`請在畫面確認，自動起飛至 ${pendingTakeoff.altitudeM} 公尺`, () => setIsSpeaking(false));
+      if (!ok) setIsSpeaking(false);
+      return;
+    }
+    if (pendingGoto && pendingGoto.id !== lastSpokenCardIdRef.current) {
+      lastSpokenCardIdRef.current = pendingGoto.id;
+      setIsSpeaking(true);
+      const ok = speakText(`請在畫面確認，導航前往 ${pendingGoto.name}，高度 ${pendingGoto.altitudeM} 公尺`, () => setIsSpeaking(false));
+      if (!ok) setIsSpeaking(false);
+      return;
+    }
+    if (pendingMode && pendingMode.id !== lastSpokenCardIdRef.current) {
+      lastSpokenCardIdRef.current = pendingMode.id;
+      setIsSpeaking(true);
+      const ok = speakText(`請在畫面確認，切換飛行模式至 ${pendingMode.modeName}`, () => setIsSpeaking(false));
+      if (!ok) setIsSpeaking(false);
+    }
+  }, [pendingGoto, pendingMode, pendingTakeoff, ttsEnabled]);
+
   if (!isOpen) return null;
 
   const isSitl = sitlRunning || sitlStarting || px4Running;
@@ -384,6 +648,22 @@ export function AiAssistantDrawer(): JSX.Element | null {
         </div>
 
         <div className="flex items-center gap-1 shrink-0">
+          {isTtsSupported() && (
+            <button
+              type="button"
+              onClick={handleToggleTts}
+              title={ttsEnabled ? '語音播報已開啟（點擊靜音）' : '語音播報已關閉（點擊開啟）'} // i18n-exempt
+              className={`p-1.5 rounded-lg transition-colors ${
+                ttsEnabled
+                  ? isSpeaking
+                    ? 'bg-emerald-500/25 text-emerald-300 animate-pulse'
+                    : 'bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25'
+                  : 'text-content-tertiary hover:text-content hover:bg-surface-raised'
+              }`}
+            >
+              {ttsEnabled ? <Volume2 className="w-4 h-4" /> : <VolumeX className="w-4 h-4" />}
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setShowSettings((v) => !v)}
@@ -516,6 +796,54 @@ export function AiAssistantDrawer(): JSX.Element | null {
               </button>
             </div>
           )}
+
+          <div className="pt-1.5 border-t border-subtle/60 space-y-2 text-[11px] text-content-secondary">
+            {micDevices.length > 0 && (
+              <div className="flex items-center gap-2">
+                <label className="shrink-0 text-[10px] text-content-tertiary">
+                  {/* i18n-exempt */}
+                  麥克風
+                </label>
+                <select
+                  value={selectedMicId}
+                  onChange={(e) => {
+                    const id = e.target.value;
+                    setSelectedMicId(id);
+                    try {
+                      localStorage.setItem(MIC_DEVICE_STORAGE_KEY, id);
+                    } catch {
+                      // ignore
+                    }
+                  }}
+                  className="flex-1 min-w-0 bg-surface-input border border-subtle rounded-md px-2 py-1 text-[11px] text-content focus:outline-none focus:border-sky-500/50"
+                >
+                  {/* i18n-exempt */}
+                  <option value="">系統預設麥克風</option>
+                  {micDevices.map((d) => (
+                    <option key={d.deviceId} value={d.deviceId}>
+                      {d.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+            <div className="flex items-center justify-between gap-2">
+              <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={voiceAutoSend}
+                  onChange={(e) => handleToggleAutoSend(e.target.checked)}
+                  className="rounded border-subtle accent-sky-500"
+                />
+                {/* i18n-exempt */}
+                <span>語音辨識後自動送出</span>
+              </label>
+              <span className="text-[10px] font-mono text-content-tertiary">
+                {/* i18n-exempt */}
+                PTT: Cmd/Ctrl+Shift+M
+              </span>
+            </div>
+          </div>
         </div>
       )}
 
@@ -997,14 +1325,63 @@ export function AiAssistantDrawer(): JSX.Element | null {
         {error && (
           <div className="flex items-start gap-2 rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
             <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-rose-400" />
-            <span className="break-words">{error}</span>
+            <div className="min-w-0 space-y-1.5">
+              <div className="break-words">{error}</div>
+              {error.includes('麥克風') && window.electronAPI?.openMicrophoneSettings && (
+                <button
+                  type="button"
+                  onClick={() => void window.electronAPI?.openMicrophoneSettings?.()}
+                  className="inline-flex items-center px-2 py-1 rounded bg-rose-500/20 hover:bg-rose-500/30 border border-rose-400/40 text-[11px] text-rose-100 font-medium transition-colors"
+                >
+                  {/* i18n-exempt */}
+                  開啟系統麥克風權限設定
+                </button>
+              )}
+            </div>
           </div>
         )}
         <div ref={listEndRef} />
       </div>
 
       {/* Composer */}
-      <div className="p-3 border-t border-subtle bg-surface/60 shrink-0">
+      <div className="p-3 border-t border-subtle bg-surface/60 shrink-0 space-y-2">
+        {(isRecording || isTranscribing) && (
+          <div className="flex items-center justify-between gap-2 rounded-lg border border-rose-500/40 bg-rose-500/10 px-2.5 py-1.5 text-[11px]">
+            <div className="flex items-center gap-2 min-w-0 flex-1">
+              {isTranscribing ? (
+                <>
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-sky-400 shrink-0" />
+                  {/* i18n-exempt */}
+                  <span className="text-sky-200 truncate">正在辨識語音…</span>
+                </>
+              ) : (
+                <>
+                  <span className="w-2 h-2 rounded-full bg-rose-500 animate-pulse shrink-0" />
+                  {/* i18n-exempt */}
+                  <span className="text-rose-200 font-medium shrink-0">
+                    錄音中 {(voiceElapsedMs / 1000).toFixed(1)}s
+                  </span>
+                  <div className="flex-1 h-1.5 rounded-full bg-surface-input overflow-hidden">
+                    <div
+                      className="h-full bg-rose-400 transition-all duration-75"
+                      style={{ width: `${Math.max(8, Math.round(voiceLevel * 100))}%` }}
+                    />
+                  </div>
+                </>
+              )}
+            </div>
+            {isRecording && (
+              <button
+                type="button"
+                onClick={handleCancelVoice}
+                className="text-[10px] text-content-tertiary hover:text-content shrink-0"
+              >
+                {/* i18n-exempt */}
+                取消
+              </button>
+            )}
+          </div>
+        )}
         <div className="flex items-end gap-2">
           <textarea
             ref={inputRef}
@@ -1017,9 +1394,28 @@ export function AiAssistantDrawer(): JSX.Element | null {
                 void sendPrompt(input);
               }
             }}
-            placeholder="隨時提問，或輸入「目前狀態回報」… (Enter 送出)" // i18n-exempt
+            placeholder="隨時提問，或按麥克風語音下令… (Enter 送出)" // i18n-exempt
             className="flex-1 resize-none rounded-xl bg-surface-input border border-subtle px-3 py-2 text-xs text-content placeholder-content-tertiary focus:outline-none focus:border-sky-500/60"
           />
+          <button
+            type="button"
+            onClick={() => void handleToggleVoice()}
+            disabled={isTranscribing || (isBusy && !isRecording)}
+            title={isRecording ? '結束錄音並辨識 (Cmd/Ctrl+Shift+M)' : '點擊說話 (Cmd/Ctrl+Shift+M)'} // i18n-exempt
+            className={`h-10 w-10 rounded-xl flex items-center justify-center shrink-0 transition-colors disabled:opacity-40 ${
+              isRecording
+                ? 'bg-rose-600 hover:bg-rose-500 text-white animate-pulse'
+                : 'bg-surface-raised hover:bg-surface border border-subtle text-content-secondary hover:text-content'
+            }`}
+          >
+            {isTranscribing ? (
+              <Loader2 className="w-4 h-4 animate-spin text-sky-400" />
+            ) : isRecording ? (
+              <Square className="w-3.5 h-3.5 fill-current" />
+            ) : (
+              <Mic className="w-4 h-4" />
+            )}
+          </button>
           {isBusy ? (
             <button
               type="button"
@@ -1033,7 +1429,7 @@ export function AiAssistantDrawer(): JSX.Element | null {
             <button
               type="button"
               onClick={() => void sendPrompt(input)}
-              disabled={!input.trim()}
+              disabled={!input.trim() || isRecording || isTranscribing}
               title="送出" // i18n-exempt
               className="h-10 w-10 rounded-xl bg-sky-600 hover:bg-sky-500 disabled:opacity-40 text-white flex items-center justify-center shrink-0 transition-colors"
             >

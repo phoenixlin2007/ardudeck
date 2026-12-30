@@ -1097,6 +1097,12 @@ export const IPC_CHANNELS = {
   LOG_AI_CLAUDE_TOOL: 'log:ai-claude-tool',
   /** One round-trip of the Gemini 4 function-calling loop: API key stays in main. */
   LOG_AI_GEMINI_TOOL: 'log:ai-gemini-tool',
+  /** Transcribe push-to-talk microphone audio via Gemini multimodal API (key stays in main). */
+  AI_TRANSCRIBE_AUDIO: 'ai:transcribe-audio',
+  /** Check / trigger native OS microphone permission prompt (macOS TCC). */
+  AI_ENSURE_MIC_PERMISSION: 'ai:ensure-mic-permission',
+  /** Open OS microphone privacy settings (macOS System Settings / Windows Privacy). */
+  AI_OPEN_MIC_SETTINGS: 'ai:open-mic-settings',
   LOG_CHAT_SAVE: 'log:chat-save',
   LOG_CHAT_LOAD: 'log:chat-load',
   LOG_RECENT_GET: 'log:recent-get',
