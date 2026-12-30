@@ -119,6 +119,12 @@ describe('xreal-protocol', () => {
     expect(parsed!.gyroRadS[0]).toBeCloseTo(0.25, 5);
     expect(parsed!.gyroRadS[1]).toBeCloseTo(-0.5, 5);
     expect(parsed!.accelMS2[1]).toBeCloseTo(9.81, 4);
+
+    // Reject bogus Aux counter packet whose byte[0] rolls over to 0x11/0x17
+    const fakeAuxFloat = new Uint8Array(64);
+    fakeAuxFloat[0] = 0x11;
+    fakeAuxFloat[1] = 0x02;
+    expect(parseImuPacket(fakeAuxFloat)).toBeNull();
   });
 
   it('maps XREAL IMU sensor axes (-x, +z, +y) into Three.js camera frame with gravity on +Y', () => {

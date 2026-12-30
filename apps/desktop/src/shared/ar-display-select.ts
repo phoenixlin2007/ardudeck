@@ -86,3 +86,45 @@ export function pickExternalArDisplay(
   if (external.length === 0) return undefined;
   return pickArDisplay(external, preferred);
 }
+
+/**
+ * Stable geometry key for a display's physical placement and resolution.
+ * Deliberately excludes `workArea` (which macOS mutates every time menu bar /
+ * Dock / simpleFullScreen visibility changes).
+ */
+export function arDisplayGeometryKey(display: Pick<ArDisplayInfo, 'id' | 'bounds' | 'scaleFactor'>): string {
+  const b = display.bounds;
+  return `${display.id}:${b.x},${b.y},${b.width}x${b.height}@${display.scaleFactor}`;
+}
+
+/**
+ * Decide whether an Electron `display-metrics-changed` event requires
+ * repositioning the AR fullscreen window.
+ *
+ * On macOS, calling `setSimpleFullScreen(true/false)` toggles menu-bar
+ * visibility and fires `display-metrics-changed` with `changedMetrics = ['workArea']`.
+ * Reacting to pure `workArea` updates causes an infinite exit/re-enter fullscreen
+ * oscillation (visible vertical bobbing and window flashes on the AR glasses).
+ */
+export function shouldRepositionArForMetricsChange(opts: {
+  changedMetrics?: readonly string[];
+  displayId: number;
+  displayLabel?: string;
+  trackedDisplayId: number;
+  targetStillExists: boolean;
+}): boolean {
+  const metrics = opts.changedMetrics;
+  if (metrics && metrics.length > 0) {
+    const geometryChanged = metrics.some(
+      (m) => m === 'bounds' || m === 'scaleFactor' || m === 'rotation',
+    );
+    if (!geometryChanged && opts.targetStillExists) {
+      return false;
+    }
+  }
+  return (
+    opts.displayId === opts.trackedDisplayId ||
+    !opts.targetStillExists ||
+    isLikelyArDisplayLabel(opts.displayLabel)
+  );
+}

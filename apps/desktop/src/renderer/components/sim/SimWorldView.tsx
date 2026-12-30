@@ -303,15 +303,17 @@ export default function SimWorldView({
     if (initialStereoMode) {
       useXrealStore.getState().setStereoMode(initialStereoMode);
     }
+    if (arFullscreen && useXrealStore.getState().floatingScreen) {
+      void useXrealStore.getState().setFloatingScreen(false);
+    }
     let cancelled = false;
     if (initialHeadSource === 'webhid') {
       const timers: Array<ReturnType<typeof setTimeout>> = [];
       const tryConnectIfNeeded = async () => {
         if (cancelled) return;
         const st = useXrealStore.getState();
-        if (!st.connected || st.sampleHz === 0) {
-          await st.connectWebHid();
-        }
+        if (st.connecting || (st.connected && st.sampleHz > 0)) return;
+        await st.connectWebHid();
       };
       // Staggered retries cover Windows/macOS HID handle release and DisplayPort
       // USB re-enumeration after switching between 2D and 3D SBS.
@@ -329,7 +331,7 @@ export default function SimWorldView({
     return () => {
       cancelled = true;
     };
-  }, [initialStereoMode, initialHeadSource]);
+  }, [arFullscreen, initialStereoMode, initialHeadSource]);
 
   // Clean AR fullscreen exit: optionally switch glasses back to 2D 1080p,
   // release WebHID handle cleanly, and close this fullscreen window.
@@ -504,7 +506,8 @@ export default function SimWorldView({
       string,
       {
         lastUpdateWall: number;
-        posSampleTime: number;
+        horizSampleTime: number;
+        altSampleTime: number;
         attSampleTime: number;
         rawLat: number;
         rawLon: number;
@@ -644,7 +647,8 @@ export default function SimWorldView({
             if (!sm) {
               sm = {
                 lastUpdateWall: t.lastUpdate,
-                posSampleTime: now,
+                horizSampleTime: now,
+                altSampleTime: now,
                 attSampleTime: now,
                 rawLat: ll.lat,
                 rawLon: ll.lon,
@@ -668,14 +672,18 @@ export default function SimWorldView({
               simSmooth.set(v.key, sm);
             } else if (t.lastUpdate !== sm.lastUpdateWall) {
               sm.lastUpdateWall = t.lastUpdate;
-              // Only reset position dead-reckoning clock when position actually changed
-              if (ll.lat !== sm.rawLat || ll.lon !== sm.rawLon || relAlt !== sm.rawAlt) {
-                sm.posSampleTime = now;
+              // Decouple horizontal GPS/position clock from vertical altitude clock
+              // so 10Hz altitude updates don't snap 5Hz lat/lon dead-reckoning backward.
+              if (ll.lat !== sm.rawLat || ll.lon !== sm.rawLon) {
+                sm.horizSampleTime = now;
                 sm.rawLat = ll.lat;
                 sm.rawLon = ll.lon;
-                sm.rawAlt = relAlt;
                 sm.vN = vN;
                 sm.vE = vE;
+              }
+              if (relAlt !== sm.rawAlt) {
+                sm.altSampleTime = now;
+                sm.rawAlt = relAlt;
                 sm.vD = vD;
               }
               if (att.roll !== sm.rawRoll || att.pitch !== sm.rawPitch || rawYaw !== sm.rawYaw) {
@@ -690,27 +698,29 @@ export default function SimWorldView({
             }
 
             // 60 FPS dead-reckoning + exponential smoothing (capped at 0.3s so stalls never snap back)
-            const dtPos = Math.min(0.3, Math.max(0, (now - sm.posSampleTime) / 1000));
+            const dtHoriz = Math.min(0.3, Math.max(0, (now - sm.horizSampleTime) / 1000));
+            const dtAlt = Math.min(0.3, Math.max(0, (now - sm.altSampleTime) / 1000));
             const dtAtt = Math.min(0.25, Math.max(0, (now - sm.attSampleTime) / 1000));
-            const pred = predictPosition(
-              { lat: sm.rawLat, lon: sm.rawLon, altMsl: sm.rawAlt, agl: sm.rawAlt, vN: sm.vN, vE: sm.vE, vD: sm.vD },
-              dtPos,
+            const predHoriz = predictPosition(
+              { lat: sm.rawLat, lon: sm.rawLon, altMsl: sm.rawAlt, agl: sm.rawAlt, vN: sm.vN, vE: sm.vE, vD: 0 },
+              dtHoriz,
               M_PER_DEG_LAT,
               metersPerDegLon(sm.rawLat),
               0.3,
             );
+            const predAlt = sm.rawAlt - sm.vD * dtAlt;
             const jumpM = Math.hypot(
-              (pred.lat - sm.shownLat) * M_PER_DEG_LAT,
-              (pred.lon - sm.shownLon) * metersPerDegLon(sm.rawLat),
+              (predHoriz.lat - sm.shownLat) * M_PER_DEG_LAT,
+              (predHoriz.lon - sm.shownLon) * metersPerDegLon(sm.rawLat),
             );
             if (jumpM > 250) {
-              sm.shownLat = pred.lat;
-              sm.shownLon = pred.lon;
-              sm.shownAlt = pred.agl;
+              sm.shownLat = predHoriz.lat;
+              sm.shownLon = predHoriz.lon;
+              sm.shownAlt = predAlt;
             } else {
-              sm.shownLat += (pred.lat - sm.shownLat) * posAlpha;
-              sm.shownLon += (pred.lon - sm.shownLon) * posAlpha;
-              sm.shownAlt += (pred.agl - sm.shownAlt) * posAlpha;
+              sm.shownLat += (predHoriz.lat - sm.shownLat) * posAlpha;
+              sm.shownLon += (predHoriz.lon - sm.shownLon) * posAlpha;
+              sm.shownAlt += (predAlt - sm.shownAlt) * posAlpha;
             }
 
             const eRates = eulerRatesFromBody(sm.rawRoll, sm.rawPitch, {
@@ -723,7 +733,7 @@ export default function SimWorldView({
             const predYaw = predictAngle(sm.rawYaw, eRates.yawRate, dtAtt);
             sm.shownRoll = lerpAngle(sm.shownRoll, predRoll, attAlpha);
             sm.shownPitch = lerpAngle(sm.shownPitch, predPitch, attAlpha);
-            sm.shownYaw = lerpAngle(sm.shownYaw, predYaw, attAlpha);
+            sm.shownYaw = ((lerpAngle(sm.shownYaw, predYaw, attAlpha) % 360) + 360) % 360;
 
             const north = (sm.shownLat - o.lat) * 111320;
             const east = (sm.shownLon - o.lon) * 111320 * cosLat;

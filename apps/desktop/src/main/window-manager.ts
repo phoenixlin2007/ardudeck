@@ -23,7 +23,12 @@ import type {
 import { IPC_CHANNELS, type RemoteDeckLayout } from '../shared/ipc-channels.js';
 import { remoteDeckServer, getPhoneLayout, setPhoneLayout } from './remote-deck/remote-deck-server.js';
 import type { ArDisplayInfo, OpenArDisplayRequest, OpenArDisplayResult } from '../shared/xreal-types.js';
-import { isLikelyArDisplayLabel, pickExternalArDisplay } from '../shared/ar-display-select.js';
+import {
+  arDisplayGeometryKey,
+  isLikelyArDisplayLabel,
+  pickExternalArDisplay,
+  shouldRepositionArForMetricsChange,
+} from '../shared/ar-display-select.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -428,6 +433,26 @@ export function listDisplays(): ArDisplayInfo[] {
   });
 }
 
+interface ArPlacementState {
+  token: number;
+  timers: Array<ReturnType<typeof setTimeout>>;
+}
+
+const arPlacementStates = new WeakMap<BrowserWindow, ArPlacementState>();
+
+function clearArPlacementTimers(win: BrowserWindow): ArPlacementState {
+  const prev = arPlacementStates.get(win);
+  if (prev) {
+    for (const t of prev.timers) clearTimeout(t);
+    prev.timers = [];
+    prev.token += 1;
+    return prev;
+  }
+  const next: ArPlacementState = { token: 1, timers: [] };
+  arPlacementStates.set(win, next);
+  return next;
+}
+
 /**
  * Reliably move an AR BrowserWindow onto `target` and make it fullscreen across
  * macOS, Windows (including mixed-DPI setups like ROG Ally 150% + XREAL 100%),
@@ -439,9 +464,12 @@ export function listDisplays(): ArDisplayInfo[] {
  */
 function placeArWindowOnDisplay(win: BrowserWindow, target: ArDisplayInfo): void {
   if (win.isDestroyed()) return;
+  const state = clearArPlacementTimers(win);
+  const myToken = state.token;
   const b = target.bounds;
 
-  // Leave fullscreen first if moving from another display, otherwise OS ignores setBounds.
+  // Leave fullscreen first if moving from another display or resizing bounds,
+  // otherwise OS ignores setBounds.
   if (process.platform === 'darwin') {
     if (win.isSimpleFullScreen()) win.setSimpleFullScreen(false);
     if (win.isFullScreen()) win.setFullScreen(false);
@@ -449,8 +477,9 @@ function placeArWindowOnDisplay(win: BrowserWindow, target: ArDisplayInfo): void
     win.setFullScreen(false);
   }
 
-  // Place a small rectangle squarely inside target's bounds first so mixed-DPI
-  // Windows and X11/macOS assign the window to target's monitor before sizing.
+  // Place a small rectangle squarely inside target's bounds only when crossing
+  // monitors (mixed-DPI Windows / X11); when already on the target display,
+  // go directly to `b` to avoid an unnecessary 640x360 shrink-flash.
   const initW = Math.min(640, Math.max(320, b.width));
   const initH = Math.min(360, Math.max(240, b.height));
   const initRect = {
@@ -460,16 +489,25 @@ function placeArWindowOnDisplay(win: BrowserWindow, target: ArDisplayInfo): void
     height: initH,
   };
 
-  win.setBounds(initRect);
+  const alreadyOnTarget = screen.getDisplayMatching(win.getBounds()).id === target.id;
+  if (!alreadyOnTarget) {
+    win.setBounds(initRect);
+  } else {
+    win.setBounds(b);
+  }
   if (!win.isVisible()) win.show();
   // Re-apply after show() (X11/KWin and macOS Spaces ignore pre-show moves) and
   // twice for Windows WM_DPICHANGED cross-DPI monitor transitions.
-  win.setBounds(initRect);
+  if (!alreadyOnTarget) {
+    win.setBounds(initRect);
+  }
   win.setBounds(b);
-  win.setBounds(b);
+  if (process.platform === 'win32') {
+    win.setBounds(b);
+  }
 
-  setTimeout(() => {
-    if (win.isDestroyed()) return;
+  const t1 = setTimeout(() => {
+    if (win.isDestroyed() || arPlacementStates.get(win)?.token !== myToken) return;
     const curDisp = screen.getDisplayMatching(win.getBounds());
     if (curDisp.id !== target.id) {
       win.setBounds(initRect);
@@ -478,16 +516,16 @@ function placeArWindowOnDisplay(win: BrowserWindow, target: ArDisplayInfo): void
     }
 
     if (process.platform === 'darwin') {
-      win.setSimpleFullScreen(true);
-    } else {
+      if (!win.isSimpleFullScreen()) win.setSimpleFullScreen(true);
+    } else if (!win.isFullScreen()) {
       win.setFullScreen(true);
     }
 
     // Verify after OS fullscreen animation/WM move: if the OS snapped fullscreen
     // back onto the wrong monitor (e.g. primary display), recover with exact
     // borderless target.bounds so the AR glasses always receive the view.
-    setTimeout(() => {
-      if (win.isDestroyed()) return;
+    const t2 = setTimeout(() => {
+      if (win.isDestroyed() || arPlacementStates.get(win)?.token !== myToken) return;
       const afterDisp = screen.getDisplayMatching(win.getBounds());
       if (!target.isPrimary && afterDisp.id !== target.id) {
         console.warn(
@@ -505,7 +543,9 @@ function placeArWindowOnDisplay(win: BrowserWindow, target: ArDisplayInfo): void
         win.setAlwaysOnTop(true, 'screen-saver');
       }
     }, 200);
+    state.timers.push(t2);
   }, 120);
+  state.timers.push(t1);
 }
 
 /**
@@ -605,29 +645,60 @@ export function openArDisplayWindow(req: OpenArDisplayRequest = {}): OpenArDispl
 
   let trackedDisplayId = target.id;
   let trackedDisplayLabel = target.label;
+  let lastAppliedGeoKey = arDisplayGeometryKey(target);
+  let syncDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 
   const syncArBounds = () => {
     if (win.isDestroyed()) return;
-    extendFocusGrace(3000);
-    const all = listDisplays();
-    const matched = pickExternalArDisplay(all, {
-      displayId: trackedDisplayId,
-      displayLabel: trackedDisplayLabel,
-    });
-    if (!matched) return;
-    trackedDisplayId = matched.id;
-    trackedDisplayLabel = matched.label;
-    placeArWindowOnDisplay(win, matched);
+    if (syncDebounceTimer) {
+      clearTimeout(syncDebounceTimer);
+      syncDebounceTimer = null;
+    }
+    syncDebounceTimer = setTimeout(() => {
+      syncDebounceTimer = null;
+      if (win.isDestroyed()) return;
+      const all = listDisplays();
+      const matched = pickExternalArDisplay(all, {
+        displayId: trackedDisplayId,
+        displayLabel: trackedDisplayLabel,
+      });
+      if (!matched) return;
+      const nextGeoKey = arDisplayGeometryKey(matched);
+      const curDisp = screen.getDisplayMatching(win.getBounds());
+      const alreadyFullscreen =
+        process.platform === 'darwin'
+          ? win.isSimpleFullScreen() || win.isFullScreen()
+          : win.isFullScreen();
+      // Skip redundant re-placement when geometry hasn't changed and the window
+      // is already fullscreen on the target display (prevents macOS menu-bar
+      // workArea oscillation).
+      if (nextGeoKey === lastAppliedGeoKey && curDisp.id === matched.id && alreadyFullscreen) {
+        return;
+      }
+      extendFocusGrace(3000);
+      trackedDisplayId = matched.id;
+      trackedDisplayLabel = matched.label;
+      lastAppliedGeoKey = nextGeoKey;
+      placeArWindowOnDisplay(win, matched);
+    }, 180);
   };
 
-  const onDisplayMetricsChanged = (_event: Electron.Event, display: Electron.Display) => {
+  const onDisplayMetricsChanged = (
+    _event: Electron.Event,
+    display: Electron.Display,
+    changedMetrics: string[],
+  ) => {
     if (win.isDestroyed()) return;
     const all = listDisplays();
     const targetStillExists = all.some((d) => d.id === trackedDisplayId);
     if (
-      display.id === trackedDisplayId ||
-      !targetStillExists ||
-      isLikelyArDisplayLabel(display.label)
+      shouldRepositionArForMetricsChange({
+        changedMetrics,
+        displayId: display.id,
+        displayLabel: display.label,
+        trackedDisplayId,
+        targetStillExists,
+      })
     ) {
       syncArBounds();
     }
@@ -636,6 +707,11 @@ export function openArDisplayWindow(req: OpenArDisplayRequest = {}): OpenArDispl
   screen.on('display-added', syncArBounds);
 
   win.on('closed', () => {
+    if (syncDebounceTimer) {
+      clearTimeout(syncDebounceTimer);
+      syncDebounceTimer = null;
+    }
+    clearArPlacementTimers(win);
     screen.removeListener('display-metrics-changed', onDisplayMetricsChanged);
     screen.removeListener('display-added', syncArBounds);
     if (detached.get(id)?.win === win) {

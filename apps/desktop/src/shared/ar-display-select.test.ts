@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { isLikelyArDisplayLabel, pickArDisplay, pickExternalArDisplay } from './ar-display-select';
+import {
+  arDisplayGeometryKey,
+  isLikelyArDisplayLabel,
+  pickArDisplay,
+  pickExternalArDisplay,
+  shouldRepositionArForMetricsChange,
+} from './ar-display-select';
 import type { ArDisplayInfo } from './xreal-types';
 
 function makeDisplay(overrides: Partial<ArDisplayInfo> & { id: number; label: string }): ArDisplayInfo {
@@ -75,5 +81,42 @@ describe('ar-display-select', () => {
       makeDisplay({ id: 2, label: 'XREAL Air 2 Pro', isPrimary: false }),
     ];
     expect(pickExternalArDisplay(withGlasses)?.id).toBe(2);
+  });
+
+  it('ignores pure workArea metrics changes on macOS simpleFullScreen toggles', () => {
+    expect(
+      shouldRepositionArForMetricsChange({
+        changedMetrics: ['workArea'],
+        displayId: 2,
+        displayLabel: 'XREAL Air 2 Pro',
+        trackedDisplayId: 2,
+        targetStillExists: true,
+      }),
+    ).toBe(false);
+
+    // Real EDID resolution switch (1920x1080 <-> 3840x1080) includes 'bounds'
+    expect(
+      shouldRepositionArForMetricsChange({
+        changedMetrics: ['bounds', 'workArea'],
+        displayId: 2,
+        displayLabel: 'XREAL Air 2 Pro',
+        trackedDisplayId: 2,
+        targetStillExists: true,
+      }),
+    ).toBe(true);
+
+    // Disappearing tracked display still triggers recovery even if metrics only say workArea
+    expect(
+      shouldRepositionArForMetricsChange({
+        changedMetrics: ['workArea'],
+        displayId: 1,
+        displayLabel: 'Built-in Retina',
+        trackedDisplayId: 2,
+        targetStillExists: false,
+      }),
+    ).toBe(true);
+
+    const d = makeDisplay({ id: 2, label: 'XREAL Air 2 Pro', bounds: { x: 1920, y: 0, width: 3840, height: 1080 }, scaleFactor: 1 });
+    expect(arDisplayGeometryKey(d)).toBe('2:1920,0,3840x1080@1');
   });
 });

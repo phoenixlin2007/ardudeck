@@ -74,6 +74,12 @@ describe('angles', () => {
     expect(angleDelta(350, 10)).toBe(-20);
     expect(lerpAngle(350, 10, 0.5)).toBeCloseTo(360, 6);
   });
+
+  it('stays continuous after multiple full clockwise or counter-clockwise turns', () => {
+    expect(angleDelta(1, 719)).toBeCloseTo(2, 6);
+    expect(angleDelta(5, 1085)).toBeCloseTo(0, 6);
+    expect(angleDelta(359, -719)).toBeCloseTo(-2, 6);
+  });
 });
 
 describe('predictAngle', () => {

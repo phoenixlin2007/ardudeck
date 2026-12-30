@@ -272,6 +272,13 @@ export function parseImuPacket(
     ) {
       return null;
     }
+    // Reject non-IMU sibling packets (e.g. Air 2 Pro Aux counter packets whose
+    // byte[0] rolls over to 0x11/0x17) by checking physical MEMS sensor bounds.
+    const gyroMag = Math.hypot(gx, gy, gz);
+    const accMag = Math.hypot(ax, ay, az);
+    if (gyroMag > 45 || accMag < 1.0 || accMag > 80.0) {
+      return null;
+    }
     return {
       gyroRadS: [gx, gy, gz],
       accelMS2: [ax, ay, az],

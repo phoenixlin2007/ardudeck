@@ -67,7 +67,7 @@ export function interpolateAt<T>(
 
 /** Shortest signed difference between two headings, degrees. */
 export function angleDelta(to: number, from: number): number {
-  return ((to - from + 540) % 360) - 180;
+  return ((((to - from) % 360) + 540) % 360) - 180;
 }
 
 /** Interpolate an angle the short way round, in degrees. */
