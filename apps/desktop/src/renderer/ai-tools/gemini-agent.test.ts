@@ -112,4 +112,30 @@ describe('gemini-agent', () => {
     expect(brief).toContain('15.8V');
     expect(brief).toContain('PreArm: Compass not calibrated (x2)');
   });
+
+  it('forwards streamId and defaults maxOutputTokens to 2048 for low-latency chat', async () => {
+    const call = vi.fn(async () => ({
+      success: true,
+      parts: [{ text: 'OK' }],
+      finishReason: 'STOP',
+    }));
+
+    const res = await runGeminiChat({
+      system: 'sys',
+      contents: [],
+      userText: 'hi',
+      call,
+      model: 'gemini-helium',
+      streamId: 'stream-123',
+    });
+
+    expect(res.text).toBe('OK');
+    expect(call).toHaveBeenCalledWith(
+      expect.objectContaining({
+        model: 'gemini-helium',
+        streamId: 'stream-123',
+        maxOutputTokens: 2048,
+      }),
+    );
+  });
 });

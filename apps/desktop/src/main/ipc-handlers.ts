@@ -14,7 +14,12 @@ import type { DisplayTarget, DisplayConfig } from '../shared/instrument-display-
 import { forwardPacketToUsbFeeds, forwardToUsbFeeds } from './instrument-display/display-link.js';
 import { displaysEnabled } from './instrument-display/enabled.js';
 import type { GraphicsInfo, GraphicsMode } from '../shared/window-types.js';
-import { resolveGeminiModel, type GeminiThinkingLevel } from '../shared/ai-gemini.js';
+import {
+  DEFAULT_GEMINI_CHAT_MAX_OUTPUT_TOKENS,
+  resolveGeminiModel,
+  resolveGeminiThinkingLevel,
+  type GeminiThinkingLevel,
+} from '../shared/ai-gemini.js';
 import Store from 'electron-store';
 import {
   recordSigningEvent,
@@ -15519,26 +15524,32 @@ export function setupIpcHandlers(mainWindow: BrowserWindow): void {
     }
   });
 
-  // Gemini 4 tool-calling loop proxy. Preserves raw model parts (including
-  // thought / thoughtSignature) so multi-turn function calling works cleanly.
-  ipcMain.handle(IPC_CHANNELS.LOG_AI_GEMINI_TOOL, async (_, args: {
+  // Gemini 4 tool-calling loop proxy (supports optional SSE streaming via `streamId`).
+  // Preserves raw model parts (including thought / thoughtSignature) so multi-turn
+  // function calling works cleanly.
+  ipcMain.handle(IPC_CHANNELS.LOG_AI_GEMINI_TOOL, async (event, args: {
     model?: string;
     thinkingLevel?: GeminiThinkingLevel;
     system: string;
     contents: unknown[];
     tools?: unknown[];
     maxOutputTokens?: number;
+    streamId?: string;
   }): Promise<{ success: boolean; parts?: unknown[]; finishReason?: string; error?: string }> => {
     const apiKey = getApiKey('ai-gemini');
     if (!apiKey) {
       return { success: false, error: '尚未設定 Gemini API Key，請到「設定 → AI」或點擊右上角設定輸入。' };
     }
     const modelId = resolveGeminiModel(args.model);
+    const effectiveThinking = resolveGeminiThinkingLevel(modelId, args.thinkingLevel);
     const generationConfig: Record<string, unknown> = {
-      maxOutputTokens: Math.max(256, Math.min(65536, Number(args.maxOutputTokens) || 8192)),
+      maxOutputTokens: Math.max(
+        256,
+        Math.min(65536, Number(args.maxOutputTokens) || DEFAULT_GEMINI_CHAT_MAX_OUTPUT_TOKENS),
+      ),
     };
-    if (args.thinkingLevel && args.thinkingLevel !== 'default') {
-      generationConfig.thinkingConfig = { thinkingLevel: args.thinkingLevel };
+    if (effectiveThinking) {
+      generationConfig.thinkingConfig = { thinkingLevel: effectiveThinking };
     }
     const payload: Record<string, unknown> = {
       systemInstruction: { parts: [{ text: args.system }] },
@@ -15548,22 +15559,129 @@ export function setupIpcHandlers(mainWindow: BrowserWindow): void {
     if (Array.isArray(args.tools) && args.tools.length > 0) {
       payload.tools = [{ functionDeclarations: args.tools }];
     }
+    const streamId = typeof args.streamId === 'string' && args.streamId.length > 0 ? args.streamId : undefined;
     try {
-      const res = await fetch(
-        `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelId)}:generateContent`,
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            'x-goog-api-key': apiKey,
-          },
-          body: JSON.stringify(payload),
+      const endpoint = streamId
+        ? `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelId)}:streamGenerateContent?alt=sse`
+        : `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelId)}:generateContent`;
+      const res = await fetch(endpoint, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': apiKey,
         },
-      );
+        body: JSON.stringify(payload),
+      });
       if (!res.ok) {
         const body = await res.text();
         return { success: false, error: `Gemini API error (${modelId}) ${res.status}: ${body}` };
       }
+
+      if (streamId && res.body) {
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = '';
+        const mergedParts: Array<Record<string, unknown>> = [];
+        let finishReason: string | undefined;
+        let sawCandidate = false;
+        let blockReason: string | undefined;
+
+        const appendChunkParts = (rawParts: Array<Record<string, unknown>>) => {
+          for (const part of rawParts) {
+            const last = mergedParts[mergedParts.length - 1];
+            const isPlainText =
+              typeof part.text === 'string' &&
+              !part.thought &&
+              !part.functionCall &&
+              !part.thoughtSignature;
+            const lastIsPlainText =
+              last &&
+              typeof last.text === 'string' &&
+              !last.thought &&
+              !last.functionCall &&
+              !last.thoughtSignature;
+            if (isPlainText) {
+              const delta = part.text as string;
+              if (delta && !event.sender.isDestroyed()) {
+                event.sender.send(IPC_CHANNELS.LOG_AI_GEMINI_TOOL_CHUNK, { streamId, text: delta });
+              }
+              if (lastIsPlainText) {
+                last.text = `${last.text as string}${delta}`;
+              } else {
+                mergedParts.push({ ...part });
+              }
+              continue;
+            }
+            const isThoughtText =
+              typeof part.text === 'string' &&
+              part.thought === true &&
+              !part.functionCall &&
+              !part.thoughtSignature;
+            const lastIsThoughtText =
+              last &&
+              typeof last.text === 'string' &&
+              last.thought === true &&
+              !last.functionCall &&
+              !last.thoughtSignature;
+            if (isThoughtText && lastIsThoughtText) {
+              last.text = `${last.text as string}${part.text as string}`;
+            } else {
+              mergedParts.push({ ...part });
+            }
+          }
+        };
+
+        const processSseLine = (line: string) => {
+          const trimmed = line.trim();
+          if (!trimmed.startsWith('data:')) return;
+          const dataStr = trimmed.slice(5).trim();
+          if (!dataStr || dataStr === '[DONE]') return;
+          try {
+            const json = JSON.parse(dataStr) as {
+              candidates?: Array<{ content?: { parts?: Array<Record<string, unknown>> }; finishReason?: string }>;
+              promptFeedback?: { blockReason?: string };
+            };
+            if (json.promptFeedback?.blockReason) {
+              blockReason = json.promptFeedback.blockReason;
+            }
+            const cand = json.candidates?.[0];
+            if (!cand) return;
+            sawCandidate = true;
+            if (cand.finishReason) finishReason = cand.finishReason;
+            if (Array.isArray(cand.content?.parts)) {
+              appendChunkParts(cand.content.parts);
+            }
+          } catch {
+            // Ignore partial or non-JSON keep-alive lines
+          }
+        };
+
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split(/\r?\n/);
+          buffer = lines.pop() ?? '';
+          for (const line of lines) {
+            processSseLine(line);
+          }
+        }
+        buffer += decoder.decode();
+        if (buffer.trim()) {
+          for (const line of buffer.split(/\r?\n/)) {
+            processSseLine(line);
+          }
+        }
+        if (!sawCandidate) {
+          return { success: false, error: `Gemini returned no candidates (${blockReason ?? 'empty response'}).` };
+        }
+        return {
+          success: true,
+          parts: mergedParts,
+          finishReason,
+        };
+      }
+
       const json = await res.json() as {
         candidates?: Array<{ content?: { parts?: unknown[] }; finishReason?: string }>;
         promptFeedback?: { blockReason?: string };
@@ -15990,13 +16108,14 @@ async function callAiProvider(
   if (provider === 'gemini') {
     // Gemini 4 series: system instruction + conversation history via x-goog-api-key header
     const modelId = resolveGeminiModel(model);
+    const effectiveThinking = resolveGeminiThinkingLevel(modelId, thinkingLevel);
     const contents = messages.map((m) => ({
       role: m.role === 'assistant' ? 'model' : 'user',
       parts: [{ text: m.content }],
     }));
     const generationConfig: Record<string, unknown> = { maxOutputTokens: 8192 };
-    if (thinkingLevel && thinkingLevel !== 'default') {
-      generationConfig.thinkingConfig = { thinkingLevel };
+    if (effectiveThinking) {
+      generationConfig.thinkingConfig = { thinkingLevel: effectiveThinking };
     }
     const res = await fetch(
       `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(modelId)}:generateContent`,

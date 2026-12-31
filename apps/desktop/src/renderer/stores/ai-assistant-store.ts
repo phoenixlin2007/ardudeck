@@ -101,7 +101,8 @@ interface AiAssistantState {
   toggle: () => void;
   setBusy: (busy: boolean) => void;
   setError: (error: string | null) => void;
-  addMessage: (msg: Omit<AiDisplayMessage, 'id' | 'timestamp'>) => void;
+  addMessage: (msg: Omit<AiDisplayMessage, 'id' | 'timestamp'>) => string;
+  updateMessage: (id: string, patch: Partial<Omit<AiDisplayMessage, 'id' | 'timestamp'>>) => void;
   setGeminiContents: (contents: GeminiContent[]) => void;
   setActiveTools: (tools: AiToolBadge[]) => void;
   requestGotoConfirmation: (proposal: Omit<PendingGotoProposal, 'id'>) => Promise<GotoDecision>;
@@ -133,16 +134,23 @@ export const useAiAssistantStore = create<AiAssistantState>((set) => ({
   toggle: () => set((s) => ({ isOpen: !s.isOpen })),
   setBusy: (isBusy) => set({ isBusy }),
   setError: (error) => set({ error }),
-  addMessage: (msg) =>
+  addMessage: (msg) => {
+    const id = `ai-${Date.now()}-${msgCounter++}`;
     set((s) => ({
       messages: [
         ...s.messages,
         {
           ...msg,
-          id: `ai-${Date.now()}-${msgCounter++}`,
+          id,
           timestamp: Date.now(),
         },
       ],
+    }));
+    return id;
+  },
+  updateMessage: (id, patch) =>
+    set((s) => ({
+      messages: s.messages.map((m) => (m.id === id ? { ...m, ...patch } : m)),
     })),
   setGeminiContents: (geminiContents) => set({ geminiContents }),
   setActiveTools: (activeTools) => set({ activeTools }),

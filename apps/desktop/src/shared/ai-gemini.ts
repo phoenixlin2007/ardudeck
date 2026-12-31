@@ -8,6 +8,7 @@ export interface GeminiModelOption {
 }
 
 export const DEFAULT_GEMINI_MODEL = 'gemini-4-neon';
+export const DEFAULT_GEMINI_CHAT_MAX_OUTPUT_TOKENS = 2048;
 
 export const GEMINI_4_MODELS: readonly GeminiModelOption[] = [
   {
@@ -53,6 +54,68 @@ export function geminiModelDisplayName(model?: string | null): string {
   const id = resolveGeminiModel(model);
   const found = GEMINI_4_MODELS.find((m) => m.id === id);
   return found ? found.label : id;
+}
+
+/**
+ * Resolve the effective `thinkingLevel` sent to Gemini REST API.
+ * When set to `'default'`, `gemini-helium` automatically uses `'minimal'`
+ * for ultra-low-latency chat responses unless the user explicitly overrides it.
+ */
+export function resolveGeminiThinkingLevel(
+  modelId: string,
+  requested?: GeminiThinkingLevel | null,
+): Exclude<GeminiThinkingLevel, 'default'> | undefined {
+  if (requested && requested !== 'default') {
+    return requested;
+  }
+  if (resolveGeminiModel(modelId) === 'gemini-helium') {
+    return 'minimal';
+  }
+  return undefined;
+}
+
+function isUserTextTurn(c: GeminiContent): boolean {
+  return c.role === 'user' && c.parts.some((p) => typeof p.text === 'string' && !p.functionResponse);
+}
+
+/**
+ * Keep only the most recent `maxTurns` conversation turns on clean user-text
+ * boundaries (never splitting a functionCall / functionResponse pair), and
+ * strip bulky internal `thought` text parts from older completed model turns
+ * while preserving `thoughtSignature` metadata required by Gemini APIs.
+ */
+export function pruneGeminiHistory(
+  contents: readonly GeminiContent[],
+  maxTurns = 8,
+): GeminiContent[] {
+  if (contents.length === 0) return [];
+  const limit = Math.max(1, maxTurns);
+
+  let startIdx = 0;
+  let userTurnsSeen = 0;
+  for (let i = contents.length - 1; i >= 0; i--) {
+    if (isUserTextTurn(contents[i]!)) {
+      userTurnsSeen++;
+      if (userTurnsSeen >= limit) {
+        startIdx = i;
+        break;
+      }
+    }
+  }
+
+  return contents.slice(startIdx).map((turn) => {
+    if (turn.role !== 'model') return turn;
+    const prunedParts = turn.parts.filter((p) => {
+      if (p.thought === true && !p.functionCall && !p.thoughtSignature) {
+        return false;
+      }
+      return true;
+    });
+    return {
+      role: turn.role,
+      parts: prunedParts.length > 0 ? prunedParts : turn.parts,
+    };
+  });
 }
 
 export interface GeminiPart {

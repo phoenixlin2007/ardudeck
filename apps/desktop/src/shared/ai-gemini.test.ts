@@ -3,8 +3,11 @@ import {
   DEFAULT_GEMINI_MODEL,
   GEMINI_4_MODELS,
   buildGeminiFunctionDeclarations,
+  pruneGeminiHistory,
   resolveGeminiModel,
+  resolveGeminiThinkingLevel,
   toGeminiSchema,
+  type GeminiContent,
 } from './ai-gemini';
 import { AI_TOOLS, aiToolInputSchema } from './ai-tools/definitions';
 
@@ -86,5 +89,41 @@ describe('ai-gemini', () => {
         expect(hasForbiddenKey(d.parameters, forbidden), `tool ${d.name}`).toBeNull();
       }
     }
+  });
+
+  it('defaults gemini-helium thinkingLevel to minimal while respecting explicit overrides', () => {
+    expect(resolveGeminiThinkingLevel('gemini-helium', 'default')).toBe('minimal');
+    expect(resolveGeminiThinkingLevel('gemini-helium', undefined)).toBe('minimal');
+    expect(resolveGeminiThinkingLevel('gemini-helium', 'high')).toBe('high');
+    expect(resolveGeminiThinkingLevel('gemini-4-neon', 'default')).toBeUndefined();
+    expect(resolveGeminiThinkingLevel('gemini-4-neon', 'low')).toBe('low');
+  });
+
+  it('prunes old history on user-turn boundaries and drops bulky thought text while preserving thoughtSignature', () => {
+    const history: GeminiContent[] = [
+      { role: 'user', parts: [{ text: 'turn 1' }] },
+      { role: 'model', parts: [{ text: 'old thought', thought: true }, { text: 'reply 1' }] },
+      { role: 'user', parts: [{ text: 'turn 2' }] },
+      {
+        role: 'model',
+        parts: [
+          { text: 'internal reasoning', thought: true },
+          { functionCall: { name: 'get_vehicle_snapshot', args: {} }, thoughtSignature: 'sig-1' },
+        ],
+      },
+      { role: 'user', parts: [{ functionResponse: { name: 'get_vehicle_snapshot', response: { ok: true } } }] },
+      { role: 'model', parts: [{ text: 'reply 2' }] },
+      { role: 'user', parts: [{ text: 'turn 3' }] },
+      { role: 'model', parts: [{ text: 'reply 3' }] },
+    ];
+
+    const pruned = pruneGeminiHistory(history, 2);
+    // Should start at 'turn 2' (including its functionCall/functionResponse pair)
+    expect(pruned[0]?.parts[0]?.text).toBe('turn 2');
+    expect(pruned[1]?.parts).toEqual([
+      { functionCall: { name: 'get_vehicle_snapshot', args: {} }, thoughtSignature: 'sig-1' },
+    ]);
+    expect(pruned[2]?.parts[0]?.functionResponse?.name).toBe('get_vehicle_snapshot');
+    expect(pruned[pruned.length - 1]?.parts[0]?.text).toBe('reply 3');
   });
 });

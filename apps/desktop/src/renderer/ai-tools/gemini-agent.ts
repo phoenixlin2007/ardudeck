@@ -1,5 +1,7 @@
 import {
+  DEFAULT_GEMINI_CHAT_MAX_OUTPUT_TOKENS,
   buildGeminiFunctionDeclarations,
+  pruneGeminiHistory,
   type GeminiContent,
   type GeminiFunctionDeclaration,
   type GeminiPart,
@@ -246,12 +248,14 @@ export type GeminiProxyCall = (body: {
   contents: unknown[];
   tools?: unknown[];
   maxOutputTokens?: number;
+  streamId?: string;
 }) => Promise<{ success: boolean; parts?: unknown[]; finishReason?: string; error?: string }>;
 
 /**
  * Run a multi-turn Gemini 4 function-calling loop.
  * Preserves raw model parts (including `thought` and `thoughtSignature`) so
- * Gemini 4 thinking + tool calling works reliably across turns.
+ * Gemini 4 thinking + tool calling works reliably across turns, while pruning
+ * older completed history turns to keep latency low.
  */
 export async function runGeminiChat(opts: {
   system: string;
@@ -264,11 +268,14 @@ export async function runGeminiChat(opts: {
   thinkingLevel?: GeminiThinkingLevel;
   maxIterations?: number;
   maxOutputTokens?: number;
+  maxHistoryTurns?: number;
+  streamId?: string;
   onToolUpdate?: (tools: Array<{ name: string; status: 'running' | 'ok' | 'error'; summary?: string }>) => void;
   isCancelled?: () => boolean;
 }): Promise<{ text: string; contents: GeminiContent[]; executedTools: Array<{ name: string; status: 'ok' | 'error'; summary?: string }>; error?: string }> {
+  const prunedHistory = pruneGeminiHistory(opts.contents, opts.maxHistoryTurns ?? 8);
   const contents: GeminiContent[] = [
-    ...opts.contents,
+    ...prunedHistory,
     { role: 'user', parts: [{ text: opts.userText }] },
   ];
   const toolDecls: GeminiFunctionDeclaration[] = opts.tools ? buildGeminiFunctionDeclarations(opts.tools) : [];
@@ -286,7 +293,8 @@ export async function runGeminiChat(opts: {
       system: opts.system,
       contents,
       ...(toolDecls.length > 0 ? { tools: toolDecls } : {}),
-      maxOutputTokens: opts.maxOutputTokens ?? 8192,
+      maxOutputTokens: opts.maxOutputTokens ?? DEFAULT_GEMINI_CHAT_MAX_OUTPUT_TOKENS,
+      ...(opts.streamId ? { streamId: opts.streamId } : {}),
     });
 
     if (opts.isCancelled?.()) {

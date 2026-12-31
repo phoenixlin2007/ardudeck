@@ -75,7 +75,9 @@ const SYSTEM_BASE = `你是 ArduDeck 內建的智慧飛控助理，協助操作�
 4. 當使用者要求「導航到某地標／地址」（例如「導航到台北 101」）：
    - **務必先呼叫 search_location 查詢精準經緯度**（不要只靠記憶猜測座標）。
    - 找到座標後，再呼叫 **propose_goto** 顯示導航確認卡片給操作員審查（若使用者明確只要規劃多點任務，則改用 propose_mission）。
-5. 當使用者詢問目前 SITL 或實機狀態、錯誤原因、是否可以起飛、參數是否合理時，請主動呼叫工具查證最新數據，再給出具體且有數據依據的回覆。
+5. 當使用者詢問目前 SITL 或實機狀態（模式、解鎖、電量、高度、速度、GPS、姿態、最新警告訊息）：
+   - **若 [LIVE ARDUDECK STATUS] 已包含所需資訊，請直接簡潔回答，不要重複呼叫 get_vehicle_snapshot / get_recent_messages**（以大幅降低回應延遲）。
+   - 只有在需要查詢 [LIVE ARDUDECK STATUS] 未涵蓋的細節（參數、任務、日誌、完整訊息列表）或使用者明確要求重新完整健檢時，才呼叫對應工具。
 6. 回覆請簡潔、結構清楚、使用繁體中文（若使用者以英文提問則改用英文）。重要警告或安全風險請明確標示。
 7. 若目前未連線且 SITL 未啟動，依然可以正常回答所有飛控、調參、硬體、任務規劃與 ArduDeck 操作問題。`;
 
@@ -415,27 +417,55 @@ export function AiAssistantDrawer(): JSX.Element | null {
         return;
       }
 
-      // Gemini 4 series (default) with full tool calling + thought signature preservation
+      // Gemini 4 series (default) with SSE streaming, full tool calling & thoughtSignature preservation
       const call = window.electronAPI?.logAiGeminiTool;
       if (!call) {
         st.setError('Gemini API proxy 不可用');
         return;
       }
-      const res = await runGeminiChat({
-        system: systemPrompt,
-        contents: useAiAssistantStore.getState().geminiContents,
-        userText: text,
-        tools: ASSISTANT_TOOL_DEFS,
-        executeTool: (name, args) => runAiTool(name, args),
-        call: (body) =>
-          token.cancelled ? Promise.resolve({ success: false, error: '已停止' }) : call(body),
-        model: geminiModel,
-        thinkingLevel: geminiThinkingLevel,
-        onToolUpdate: (tools) => {
-          if (!token.cancelled) useAiAssistantStore.getState().setActiveTools(tools);
-        },
-        isCancelled: () => token.cancelled,
-      });
+      const streamId = `gem-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+      const modelLabel = geminiModelDisplayName(geminiModel);
+      let streamingMsgId: string | null = null;
+      let streamedText = '';
+      const hasChunkListener = typeof window.electronAPI?.onLogAiGeminiToolChunk === 'function';
+      const unsubChunk = hasChunkListener
+        ? window.electronAPI.onLogAiGeminiToolChunk((payload) => {
+            if (token.cancelled || payload.streamId !== streamId || !payload.text) return;
+            streamedText += payload.text;
+            const store = useAiAssistantStore.getState();
+            if (!streamingMsgId) {
+              streamingMsgId = store.addMessage({
+                role: 'assistant',
+                content: streamedText,
+                model: modelLabel,
+              });
+            } else {
+              store.updateMessage(streamingMsgId, { content: streamedText });
+            }
+          })
+        : undefined;
+
+      let res: Awaited<ReturnType<typeof runGeminiChat>>;
+      try {
+        res = await runGeminiChat({
+          system: systemPrompt,
+          contents: useAiAssistantStore.getState().geminiContents,
+          userText: text,
+          tools: ASSISTANT_TOOL_DEFS,
+          executeTool: (name, args) => runAiTool(name, args),
+          call: (body) =>
+            token.cancelled ? Promise.resolve({ success: false, error: '已停止' }) : call(body),
+          model: geminiModel,
+          thinkingLevel: geminiThinkingLevel,
+          streamId: hasChunkListener ? streamId : undefined,
+          onToolUpdate: (tools) => {
+            if (!token.cancelled) useAiAssistantStore.getState().setActiveTools(tools);
+          },
+          isCancelled: () => token.cancelled,
+        });
+      } finally {
+        unsubChunk?.();
+      }
 
       if (token.cancelled) return;
       if (res.error && !res.text) {
@@ -443,12 +473,21 @@ export function AiAssistantDrawer(): JSX.Element | null {
         return;
       }
       st.setGeminiContents(res.contents);
-      st.addMessage({
-        role: 'assistant',
-        content: res.text || '（無文字回覆）',
-        tools: res.executedTools,
-        model: geminiModelDisplayName(geminiModel),
-      });
+      const finalText = res.text || streamedText || '（無文字回覆）';
+      if (streamingMsgId) {
+        st.updateMessage(streamingMsgId, {
+          content: finalText,
+          tools: res.executedTools,
+          model: modelLabel,
+        });
+      } else {
+        st.addMessage({
+          role: 'assistant',
+          content: finalText,
+          tools: res.executedTools,
+          model: modelLabel,
+        });
+      }
     } finally {
       if (!token.cancelled) {
         const cur = useAiAssistantStore.getState();

@@ -1357,8 +1357,8 @@ const api = {
   }): Promise<{ success: boolean; content?: unknown[]; stop_reason?: string; error?: string }> =>
     ipcRenderer.invoke(IPC_CHANNELS.LOG_AI_CLAUDE_TOOL, args),
 
-  /** Proxy a single Gemini 4 generateContent call (with optional function
-   *  declarations) for the renderer-driven agentic loop. API key stays in main. */
+  /** Proxy a single Gemini 4 generateContent (or SSE streaming) call (with optional
+   *  function declarations) for the renderer-driven agentic loop. API key stays in main. */
   logAiGeminiTool: (args: {
     model?: string;
     thinkingLevel?: 'default' | 'minimal' | 'low' | 'medium' | 'high';
@@ -1366,8 +1366,16 @@ const api = {
     contents: unknown[];
     tools?: unknown[];
     maxOutputTokens?: number;
+    streamId?: string;
   }): Promise<{ success: boolean; parts?: unknown[]; finishReason?: string; error?: string }> =>
     ipcRenderer.invoke(IPC_CHANNELS.LOG_AI_GEMINI_TOOL, args),
+
+  /** Listen for incremental text chunks emitted by streaming `logAiGeminiTool` calls. */
+  onLogAiGeminiToolChunk: (cb: (payload: { streamId: string; text: string }) => void): (() => void) => {
+    const handler = (_event: Electron.IpcRendererEvent, payload: { streamId: string; text: string }) => cb(payload);
+    ipcRenderer.on(IPC_CHANNELS.LOG_AI_GEMINI_TOOL_CHUNK, handler);
+    return () => ipcRenderer.removeListener(IPC_CHANNELS.LOG_AI_GEMINI_TOOL_CHUNK, handler);
+  },
 
   /** Transcribe push-to-talk audio clip via Gemini multimodal API. API key stays in main. */
   aiTranscribeAudio: (args: {

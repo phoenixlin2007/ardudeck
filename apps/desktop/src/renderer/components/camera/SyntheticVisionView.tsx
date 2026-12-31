@@ -1022,9 +1022,30 @@ export function SyntheticVisionView({ vehicle, isPrimary, osd, onActivate, strea
         </div>
       )}
 
-      {position && <CameraOverlays vehicle={vehicle} isPrimary={isPrimary} osd={svtOsd} attitude={overlayAttitude} worldOverlay={worldOverlay} moduleOverlays={moduleOverlays} />}
+      {position && !pausedBySimWorld && <CameraOverlays vehicle={vehicle} isPrimary={isPrimary} osd={svtOsd} attitude={overlayAttitude} worldOverlay={worldOverlay} moduleOverlays={moduleOverlays} />}
 
-      {!position && (
+      {pausedBySimWorld && (
+        <div className="absolute inset-0 z-30 flex flex-col items-center justify-center gap-3 bg-slate-950/90 p-4 text-center backdrop-blur-sm">
+          <div className="text-sm font-semibold text-sky-200">
+            {'3D 模擬世界開啟中，已暫停主畫面視覺合成渲染' /* i18n-exempt */}
+          </div>
+          <div className="max-w-[320px] text-[11px] leading-relaxed text-white/65">
+            {'為避免兩份 3D 場景同時佔用 GPU / 記憶體，關閉獨立的「3D 模擬世界」視窗後將自動恢復顯示。' /* i18n-exempt */}
+          </div>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              void window.electronAPI?.closeDetachedWindow?.('sim-world');
+            }}
+            className="rounded-lg border border-sky-400/40 bg-sky-600/90 px-3 py-1.5 text-xs font-medium text-white shadow transition-colors hover:bg-sky-500"
+          >
+            {'關閉 3D 模擬世界並恢復顯示' /* i18n-exempt */}
+          </button>
+        </div>
+      )}
+
+      {!position && !pausedBySimWorld && (
         <Center>
           <div className="text-sm text-amber-300">{t('camera:svt.noFix')}</div>
           <div className="max-w-[80%] text-[11px] text-white/60">
