@@ -26,6 +26,12 @@ export function generateDefaultParams(
     const { frameClass, frameType } = resolveCopterFrame(model);
     lines.push(`FRAME_CLASS ${frameClass}`);
     if (frameType !== undefined) lines.push(`FRAME_TYPE ${frameType}`);
+    // Upstream copter.parm sets FLTMODE1=7 (CIRCLE, not armable), while ArduDeck's
+    // SITL RC sender & takeoff strategy hold aux1=-1 (CH5=1000 -> FLTMODE1) assuming
+    // Stabilize. Override FLTMODE1=0 (Stabilize) so takeoff/RC never jumps to CIRCLE,
+    // and disable throttle failsafe in SITL to match plane defaults.
+    lines.push('FLTMODE1 0');
+    lines.push('FS_THR_ENABLE 0');
   }
 
   if (vehicleType === 'plane') {
